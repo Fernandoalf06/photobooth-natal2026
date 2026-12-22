@@ -1,4 +1,5 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import QRCode from 'qrcode';
 import type {
   AppSettings,
   AppState,
@@ -17,9 +18,11 @@ import {
   deleteCustomFrame,
   openSystemFolder,
   resetLogo,
+  resetQrisImage,
   testDriveConnection,
   updateSettings,
   uploadLogo,
+  uploadQrisImage,
 } from '../utils/api';
 import { buildCatalogPrintHtml, type PrintJob } from '../utils/print';
 import { FrameCanvas } from './FrameCanvas';
@@ -30,8 +33,10 @@ import {
   FolderOpenIcon,
   ImagePlusIcon,
   PrinterIcon,
+  QrIcon,
   RetakeIcon,
   SaveDiskIcon,
+  SmartphoneIcon,
   TrashIcon,
 } from './Icons';
 
@@ -71,6 +76,38 @@ export function SettingsCatalogView({
   const [isTestingDrive, setIsTestingDrive] = useState<boolean>(false);
   const [driveTestResult, setDriveTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [showAppsScriptCode, setShowAppsScriptCode] = useState<boolean>(false);
+
+  // Cashier (/kasir) LAN QR & QRIS state
+  const kasirUrls = appState.networkInfo?.kasirUrls || [];
+  const defaultKasirUrl = kasirUrls[0] || `http://127.0.0.1:${appState.networkInfo?.port || 3026}/kasir`;
+  const [selectedKasirUrl, setSelectedKasirUrl] = useState<string>(defaultKasirUrl);
+  const [kasirQrDataUrl, setKasirQrDataUrl] = useState<string>('');
+  const [isUploadingQris, setIsUploadingQris] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (kasirUrls.length > 0 && !kasirUrls.includes(selectedKasirUrl)) {
+      setSelectedKasirUrl(kasirUrls[0]);
+    }
+  }, [kasirUrls, selectedKasirUrl]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedKasirUrl) return;
+    QRCode.toDataURL(selectedKasirUrl, {
+      width: 240,
+      margin: 2,
+      color: { dark: '#172B59', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (!cancelled) setKasirQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setKasirQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedKasirUrl]);
 
   const appsScriptCode = useMemo(
     () => generateGoogleAppsScript(draft.googleDriveApiSecret, draft.googleDriveFolderId),
@@ -171,6 +208,47 @@ export function SettingsCatalogView({
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
     onNotify('success', 'File Code.gs berhasil diunduh.');
+  };
+
+  const handleCopyKasirUrl = async () => {
+    const ok = await copyTextReliable(selectedKasirUrl);
+    if (ok) {
+      onNotify('success', 'Alamat halaman pelayan (/kasir) disalin.');
+    } else {
+      onNotify('info', 'Salin alamat /kasir langsung dari kotak tautan.');
+    }
+  };
+
+  const handleQrisFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsUploadingQris(true);
+    try {
+      const dataUrl = await readBlobAsDataUrl(file);
+      const next = await uploadQrisImage(dataUrl);
+      onStateUpdated(next);
+      setDraft((prev) => ({ ...prev, qrisImageUrl: next.settings.qrisImageUrl }));
+      onNotify('success', 'Gambar QRIS pembayaran berhasil diunggah dan langsung aktif di /kasir.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mengunggah gambar QRIS.');
+    } finally {
+      setIsUploadingQris(false);
+    }
+  };
+
+  const handleResetQris = async () => {
+    setIsUploadingQris(true);
+    try {
+      const next = await resetQrisImage();
+      onStateUpdated(next);
+      setDraft((prev) => ({ ...prev, qrisImageUrl: '' }));
+      onNotify('info', 'Gambar QRIS dihapus.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus gambar QRIS.');
+    } finally {
+      setIsUploadingQris(false);
+    }
   };
 
   const handleTestDrive = async () => {
@@ -615,6 +693,148 @@ export function SettingsCatalogView({
                     <RetakeIcon />
                     <span>Default</span>
                   </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 3-Operator Cashier (/kasir), QRIS & PIN */}
+          <div className="settings-block">
+            <h3>Halaman Pelayan (/kasir), QRIS &amp; PIN</h3>
+            <div className="kasir-setup-grid">
+              <div className="kasir-qr-card">
+                {kasirQrDataUrl ? (
+                  <img
+                    src={kasirQrDataUrl}
+                    alt="QR Code alamat halaman pelayan /kasir"
+                    width={168}
+                    height={168}
+                  />
+                ) : (
+                  <div className="kasir-qr-placeholder">Membuat QR...</div>
+                )}
+                <span className="kasir-qr-caption">Scan dari HP/Tablet pelayan</span>
+              </div>
+
+              <div className="kasir-setup-controls">
+                <div className="field-group">
+                  <label htmlFor="kasir-lan-url">Alamat Web App Pelayan (Wi-Fi / Hotspot Sama)</label>
+                  {kasirUrls.length > 1 ? (
+                    <select
+                      id="kasir-lan-url"
+                      value={selectedKasirUrl}
+                      onChange={(e) => setSelectedKasirUrl(e.target.value)}
+                    >
+                      {kasirUrls.map((url) => (
+                        <option key={url} value={url}>
+                          {url}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input id="kasir-lan-url" type="text" readOnly value={selectedKasirUrl} />
+                  )}
+                </div>
+
+                <div className="drive-actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handleCopyKasirUrl()}
+                  >
+                    <CopyIcon />
+                    <span>Salin Link /kasir</span>
+                  </button>
+                  <a
+                    href={selectedKasirUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-secondary btn-sm"
+                  >
+                    <SmartphoneIcon />
+                    <span>Buka /kasir</span>
+                  </a>
+                </div>
+
+                <p className="drive-setup-note">
+                  Pastikan HP/Tablet pelayan dan laptop berada di <strong>Wi-Fi gereja atau Hotspot HP yang sama</strong>. Jika HP belum bisa membuka link, izinkan aplikasi <strong>Photobooth Natal 2026</strong> pada pop-up Windows Firewall.
+                </p>
+              </div>
+            </div>
+
+            <div className="qris-settings-row">
+              <div className="qris-preview-box">
+                {draft.qrisImageUrl ? (
+                  <img src={draft.qrisImageUrl} alt="Gambar QRIS pembayaran" />
+                ) : (
+                  <div className="qris-empty-thumb">
+                    <QrIcon width={26} height={26} />
+                    <span>Belum ada QRIS</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="qris-controls-col">
+                <div className="field-group">
+                  <label htmlFor="set-qris-label">Label / Nama Merchant QRIS</label>
+                  <input
+                    id="set-qris-label"
+                    type="text"
+                    placeholder="Contoh: Panitia HBG 2026 - GKOI Maranatha"
+                    value={draft.qrisAccountLabel}
+                    onChange={(e) => setDraft({ ...draft, qrisAccountLabel: e.target.value })}
+                  />
+                </div>
+                <div className="logo-slot-actions">
+                  <label className="btn btn-primary btn-sm">
+                    <ImagePlusIcon />
+                    <span>{isUploadingQris ? 'Mengunggah...' : draft.qrisImageUrl ? 'Ganti Gambar QRIS' : 'Unggah Gambar QRIS'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="sr-only"
+                      disabled={isUploadingQris}
+                      onChange={(e) => void handleQrisFileChange(e)}
+                    />
+                  </label>
+                  {draft.qrisImageUrl && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={isUploadingQris}
+                      onClick={() => void handleResetQris()}
+                    >
+                      <TrashIcon />
+                      <span>Hapus QRIS</span>
+                    </button>
+                  )}
+                </div>
+                <div className="pin-settings-row">
+                  <label className="checkbox-inline">
+                    <input
+                      type="checkbox"
+                      checked={draft.cashierPinEnabled}
+                      onChange={(e) => setDraft({ ...draft, cashierPinEnabled: e.target.checked })}
+                    />
+                    <span>Aktifkan PIN 4 digit untuk membuka /kasir</span>
+                  </label>
+                  {draft.cashierPinEnabled && (
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      aria-label="PIN 4 digit operator pelayan"
+                      value={draft.cashierPin}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          cashierPin: e.target.value.replace(/\D/g, '').slice(0, 4),
+                        })
+                      }
+                      className="pin-inline-input"
+                      placeholder="2026"
+                    />
+                  )}
                 </div>
               </div>
             </div>

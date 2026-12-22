@@ -5,6 +5,35 @@ export type PhotoSourceMode = 'camera' | 'watch' | 'upload';
 export type AppTab = 'studio' | 'history' | 'settings';
 export type SessionPackageType = 'print_only' | 'print_softfile';
 export type DriveSyncStatus = 'none' | 'pending' | 'uploaded' | 'error';
+export type PaymentMethod = 'qris' | 'cash';
+export type OrderStatus = 'unpaid' | 'queued' | 'in_progress' | 'completed' | 'cancelled';
+
+export interface NetworkInfo {
+  port: number;
+  lanUrls: string[];
+  kasirUrls: string[];
+}
+
+export interface OrderRecord {
+  id: string;
+  orderNumber: number;
+  orderCode: string;
+  createdAt: string;
+  paidAt?: string;
+  startedAt?: string;
+  completedAt?: string;
+  customerName: string;
+  customerNote?: string;
+  packageType: SessionPackageType;
+  price: number;
+  frameId: string;
+  frameNumber: number;
+  frameName: string;
+  frameCategory: FrameCategory;
+  paymentMethod: PaymentMethod;
+  status: OrderStatus;
+  sessionId?: string;
+}
 
 export interface CustomSlotRect {
   x: number;
@@ -33,6 +62,10 @@ export interface AppSettings {
   googleDriveScriptUrl: string;
   googleDriveFolderId: string;
   googleDriveApiSecret: string;
+  qrisImageUrl: string;
+  qrisAccountLabel: string;
+  cashierPinEnabled: boolean;
+  cashierPin: string;
 }
 
 export interface SessionRecord {
@@ -54,6 +87,10 @@ export interface SessionRecord {
   driveFolderUrl?: string;
   driveStatus: DriveSyncStatus;
   driveError?: string;
+  customerName?: string;
+  orderId?: string;
+  orderCode?: string;
+  paymentMethod?: PaymentMethod | 'direct';
 }
 
 export interface QuotaAdjustment {
@@ -79,6 +116,8 @@ export interface AppState {
   sessions: SessionRecord[];
   adjustments: QuotaAdjustment[];
   customFrames: FrameDefinition[];
+  orders: OrderRecord[];
+  networkInfo: NetworkInfo;
   paths: ServerPaths;
 }
 

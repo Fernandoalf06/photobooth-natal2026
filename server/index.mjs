@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 
@@ -21,6 +22,7 @@ function getMimeType(filePath) {
     case '.mjs': return 'application/javascript; charset=utf-8';
     case '.css': return 'text/css; charset=utf-8';
     case '.json': return 'application/json; charset=utf-8';
+    case '.webmanifest': return 'application/manifest+json; charset=utf-8';
     case '.png': return 'image/png';
     case '.jpg':
     case '.jpeg': return 'image/jpeg';
@@ -179,15 +181,62 @@ async function listWatchFiles(watchDir) {
   }
 }
 
+function getLanNetworkInfo(port) {
+  const interfaces = os.networkInterfaces();
+  const candidates = [];
+
+  for (const [name, addrs] of Object.entries(interfaces)) {
+    if (!Array.isArray(addrs)) continue;
+    for (const addr of addrs) {
+      if (!addr || addr.internal || addr.family !== 'IPv4') continue;
+      if (addr.address.startsWith('169.254.')) continue;
+
+      let score = 0;
+      if (/vEthernet|WSL|Hyper-V|VirtualBox|VMware|Loopback|Tailscale|ZeroTier|Bluetooth/i.test(name)) {
+        score -= 100;
+      }
+      if (/Wi-?Fi|WLAN|Wireless/i.test(name)) {
+        score += 40;
+      } else if (/Ethernet|Local Area Connection/i.test(name)) {
+        score += 20;
+      }
+      if (addr.address.startsWith('192.168.')) {
+        score += 15;
+      } else if (addr.address.startsWith('10.')) {
+        score += 10;
+      } else if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(addr.address)) {
+        score += 5;
+      }
+      candidates.push({ address: addr.address, score });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const uniqueIps = [];
+  for (const item of candidates) {
+    if (!uniqueIps.includes(item.address)) {
+      uniqueIps.push(item.address);
+    }
+  }
+
+  return {
+    port,
+    lanUrls: uniqueIps.map((ip) => `http://${ip}:${port}`),
+    kasirUrls: uniqueIps.map((ip) => `http://${ip}:${port}/kasir`),
+  };
+}
+
 export async function startServer(options = {}) {
   const appDir = path.resolve(options.appDir || DEFAULT_ROOT_DIR);
   const storageDir = path.resolve(options.storageDir || DEFAULT_ROOT_DIR);
   const requestedPort = Number(options.port ?? process.env.PORT ?? 3026);
-  const host = options.host || process.env.HOST || '127.0.0.1';
+  const host = options.host || process.env.HOST || '0.0.0.0';
+  let boundPort = requestedPort;
 
   const DATA_DIR = path.join(storageDir, 'data');
   const CUSTOM_LOGOS_DIR = path.join(DATA_DIR, 'logos');
   const CUSTOM_FRAMES_DIR = path.join(DATA_DIR, 'frames');
+  const QRIS_DIR = path.join(DATA_DIR, 'qris');
   const OUTPUT_DIR = path.join(storageDir, 'output');
   const FRAMED_DIR = path.join(OUTPUT_DIR, 'framed');
   const RAW_DIR = path.join(OUTPUT_DIR, 'raw');
@@ -216,6 +265,10 @@ export async function startServer(options = {}) {
     googleDriveScriptUrl: '',
     googleDriveFolderId: '',
     googleDriveApiSecret: crypto.randomBytes(8).toString('hex'),
+    qrisImageUrl: '',
+    qrisAccountLabel: 'Panitia HBG 2026 - GKOI Maranatha',
+    cashierPinEnabled: false,
+    cashierPin: '2026',
   };
 
   function createInitialState() {
@@ -225,6 +278,7 @@ export async function startServer(options = {}) {
       sessions: [],
       adjustments: [],
       customFrames: [],
+      orders: [],
     };
   }
 
@@ -247,6 +301,9 @@ export async function startServer(options = {}) {
       if (!mergedSettings.googleDriveApiSecret) {
         mergedSettings.googleDriveApiSecret = crypto.randomBytes(8).toString('hex');
       }
+      if (!mergedSettings.cashierPin || !/^\d{4}$/.test(String(mergedSettings.cashierPin))) {
+        mergedSettings.cashierPin = '2026';
+      }
       const sessions = Array.isArray(parsed.sessions)
         ? parsed.sessions.map((s) => ({
             ...s,
@@ -259,12 +316,27 @@ export async function startServer(options = {}) {
             driveStatus: s.driveStatus || (s.driveFolderUrl ? 'uploaded' : s.packageType === 'print_softfile' ? 'pending' : 'none'),
           }))
         : [];
+      const validOrderStatuses = new Set(['unpaid', 'queued', 'in_progress', 'completed', 'cancelled']);
+      const orders = Array.isArray(parsed.orders)
+        ? parsed.orders.map((o, idx) => ({
+            ...o,
+            orderNumber: typeof o.orderNumber === 'number' && o.orderNumber > 0 ? o.orderNumber : idx + 1,
+            orderCode: o.orderCode || `A-${String(o.orderNumber || idx + 1).padStart(3, '0')}`,
+            customerName: String(o.customerName || 'Tamu'),
+            packageType: o.packageType === 'print_softfile' ? 'print_softfile' : 'print_only',
+            price: typeof o.price === 'number' ? o.price : mergedSettings.pricePrintOnly,
+            frameCategory: o.frameCategory === 'strip' ? 'strip' : 'single',
+            paymentMethod: o.paymentMethod === 'cash' ? 'cash' : 'qris',
+            status: validOrderStatuses.has(o.status) ? o.status : 'queued',
+          }))
+        : [];
       return {
         settings: mergedSettings,
         usedSheets: typeof parsed.usedSheets === 'number' && parsed.usedSheets >= 0 ? parsed.usedSheets : 0,
         sessions,
         adjustments: Array.isArray(parsed.adjustments) ? parsed.adjustments : [],
         customFrames: Array.isArray(parsed.customFrames) ? parsed.customFrames : [],
+        orders,
       };
     } catch {
       const initial = createInitialState();
@@ -277,12 +349,14 @@ export async function startServer(options = {}) {
     fsp.mkdir(DATA_DIR, { recursive: true }),
     fsp.mkdir(CUSTOM_LOGOS_DIR, { recursive: true }),
     fsp.mkdir(CUSTOM_FRAMES_DIR, { recursive: true }),
+    fsp.mkdir(QRIS_DIR, { recursive: true }),
     fsp.mkdir(FRAMED_DIR, { recursive: true }),
     fsp.mkdir(RAW_DIR, { recursive: true }),
     fsp.mkdir(DEFAULT_WATCH_DIR, { recursive: true }),
   ]);
 
   const sseClients = new Set();
+  const ordersSseClients = new Set();
   let activeWatchDir = DEFAULT_WATCH_DIR;
   const knownWatchState = new Map();
 
@@ -293,6 +367,17 @@ export async function startServer(options = {}) {
         res.write(payload);
       } catch {
         sseClients.delete(res);
+      }
+    }
+  }
+
+  function broadcastOrdersEvent(eventName, data) {
+    const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of ordersSseClients) {
+      try {
+        res.write(payload);
+      } catch {
+        ordersSseClients.delete(res);
       }
     }
   }
@@ -384,6 +469,7 @@ export async function startServer(options = {}) {
   function buildStateResponse(state) {
     return {
       ...state,
+      networkInfo: getLanNetworkInfo(boundPort),
       paths: {
         rootDir: storageDir,
         outputDir: OUTPUT_DIR,
@@ -464,11 +550,189 @@ export async function startServer(options = {}) {
         ...(typeof body.googleDriveApiSecret === 'string' && body.googleDriveApiSecret.trim()
           ? { googleDriveApiSecret: body.googleDriveApiSecret.trim().slice(0, 100) }
           : {}),
+        ...(typeof body.qrisAccountLabel === 'string'
+          ? { qrisAccountLabel: body.qrisAccountLabel.trim().slice(0, 100) }
+          : {}),
+        ...(typeof body.cashierPinEnabled === 'boolean'
+          ? { cashierPinEnabled: body.cashierPinEnabled }
+          : {}),
+        ...(typeof body.cashierPin === 'string'
+          ? (() => {
+              const digits = body.cashierPin.replace(/\D/g, '').slice(0, 4);
+              return digits.length === 4 ? { cashierPin: digits } : {};
+            })()
+          : {}),
       };
 
       const nextState = { ...state, settings: nextSettings };
       await writeState(nextState);
       await updateWatcherTarget(nextSettings.watchFolderPath);
+      broadcastOrdersEvent('state-updated', { at: Date.now() });
+      return sendJson(res, 200, buildStateResponse(nextState));
+    }
+
+    if (req.method === 'POST' && pathname === '/api/qris') {
+      const body = await parseJsonBody(req);
+      const state = await readState();
+      if (body.reset === true) {
+        const nextState = {
+          ...state,
+          settings: { ...state.settings, qrisImageUrl: '' },
+        };
+        await writeState(nextState);
+        broadcastOrdersEvent('state-updated', { at: Date.now() });
+        return sendJson(res, 200, buildStateResponse(nextState));
+      }
+
+      const decoded = decodeDataUrl(body.dataUrl);
+      if (!decoded) {
+        return sendError(res, 400, 'Format gambar QRIS harus PNG, JPEG, atau WebP.');
+      }
+
+      const fileName = `qris-${Date.now()}.${decoded.ext}`;
+      await fsp.writeFile(path.join(QRIS_DIR, fileName), decoded.buffer);
+      const nextState = {
+        ...state,
+        settings: { ...state.settings, qrisImageUrl: `/api/qris/${fileName}` },
+      };
+      await writeState(nextState);
+      broadcastOrdersEvent('state-updated', { at: Date.now() });
+      return sendJson(res, 200, buildStateResponse(nextState));
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/qris/')) {
+      const fileName = path.basename(pathname.slice('/api/qris/'.length));
+      const resolved = safeResolveWithin(QRIS_DIR, fileName);
+      if (!resolved) return sendError(res, 400, 'Nama file QRIS tidak valid.');
+      return serveFile(res, resolved, 'public, max-age=31536000');
+    }
+
+    if (req.method === 'POST' && pathname === '/api/kasir/verify-pin') {
+      const body = await parseJsonBody(req);
+      const state = await readState();
+      if (!state.settings.cashierPinEnabled) {
+        return sendJson(res, 200, { ok: true });
+      }
+      const pin = String(body.pin || '').trim();
+      return sendJson(res, 200, { ok: pin === state.settings.cashierPin });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/orders/events') {
+      const state = await readState();
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+      res.write(`event: connected\ndata: ${JSON.stringify({ orders: state.orders })}\n\n`);
+      ordersSseClients.add(res);
+      req.on('close', () => {
+        ordersSseClients.delete(res);
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/orders') {
+      const state = await readState();
+      return sendJson(res, 200, { orders: state.orders });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/orders') {
+      const body = await parseJsonBody(req);
+      const customerName = String(body.customerName || '').trim().slice(0, 60);
+      if (!customerName) {
+        return sendError(res, 400, 'Nama pelanggan wajib diisi.');
+      }
+
+      const state = await readState();
+      const packageType = body.packageType === 'print_softfile' ? 'print_softfile' : 'print_only';
+      const price = packageType === 'print_softfile'
+        ? state.settings.priceWithSoftfile
+        : state.settings.pricePrintOnly;
+      const paymentMethod = body.paymentMethod === 'cash' ? 'cash' : 'qris';
+      const markAsPaid = body.markAsPaid === true;
+      const nowIso = new Date().toISOString();
+      const maxNum = state.orders.reduce((m, o) => Math.max(m, o.orderNumber || 0), 0);
+      const orderNumber = maxNum + 1;
+      const orderCode = `A-${String(orderNumber).padStart(3, '0')}`;
+
+      const order = {
+        id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        orderNumber,
+        orderCode,
+        createdAt: nowIso,
+        ...(markAsPaid ? { paidAt: nowIso } : {}),
+        customerName,
+        customerNote: typeof body.customerNote === 'string' ? body.customerNote.trim().slice(0, 120) : '',
+        packageType,
+        price,
+        frameId: String(body.frameId || 'classic-red-gold').slice(0, 80),
+        frameNumber: Math.max(1, Math.round(Number(body.frameNumber || 1))),
+        frameName: String(body.frameName || 'Bingkai Natal').slice(0, 80),
+        frameCategory: body.frameCategory === 'strip' ? 'strip' : 'single',
+        paymentMethod,
+        status: markAsPaid ? 'queued' : 'unpaid',
+      };
+
+      const nextState = {
+        ...state,
+        orders: [order, ...state.orders],
+      };
+      await writeState(nextState);
+      broadcastOrdersEvent('orders-updated', { orders: nextState.orders });
+      return sendJson(res, 201, { order, state: buildStateResponse(nextState) });
+    }
+
+    if (req.method === 'PATCH' && /^\/api\/orders\/[^/]+\/status$/.test(pathname)) {
+      const id = decodeURIComponent(pathname.split('/')[3]);
+      const body = await parseJsonBody(req);
+      const allowedStatuses = new Set(['unpaid', 'queued', 'in_progress', 'completed', 'cancelled']);
+      const nextStatus = String(body.status || '');
+      if (!allowedStatuses.has(nextStatus)) {
+        return sendError(res, 400, 'Status order tidak valid.');
+      }
+
+      const state = await readState();
+      const index = state.orders.findIndex((o) => o.id === id);
+      if (index === -1) {
+        return sendError(res, 404, 'Order tidak ditemukan.');
+      }
+
+      const target = state.orders[index];
+      const nowIso = new Date().toISOString();
+      const updatedOrder = {
+        ...target,
+        status: nextStatus,
+        ...(body.paymentMethod === 'cash' || body.paymentMethod === 'qris'
+          ? { paymentMethod: body.paymentMethod }
+          : {}),
+        ...(typeof body.sessionId === 'string' && body.sessionId
+          ? { sessionId: body.sessionId }
+          : {}),
+        ...(nextStatus === 'queued' && !target.paidAt ? { paidAt: nowIso } : {}),
+        ...(nextStatus === 'in_progress' ? { startedAt: nowIso } : {}),
+        ...(nextStatus === 'completed' ? { completedAt: nowIso } : {}),
+      };
+
+      const nextOrders = [...state.orders];
+      nextOrders[index] = updatedOrder;
+      const nextState = { ...state, orders: nextOrders };
+      await writeState(nextState);
+      broadcastOrdersEvent('orders-updated', { orders: nextOrders });
+      return sendJson(res, 200, { order: updatedOrder, state: buildStateResponse(nextState) });
+    }
+
+    if (req.method === 'DELETE' && /^\/api\/orders\/[^/]+$/.test(pathname)) {
+      const id = decodeURIComponent(pathname.split('/')[3]);
+      const state = await readState();
+      const target = state.orders.find((o) => o.id === id);
+      if (!target) {
+        return sendError(res, 404, 'Order tidak ditemukan.');
+      }
+      const nextOrders = state.orders.filter((o) => o.id !== id);
+      const nextState = { ...state, orders: nextOrders };
+      await writeState(nextState);
+      broadcastOrdersEvent('orders-updated', { orders: nextOrders });
       return sendJson(res, 200, buildStateResponse(nextState));
     }
 
@@ -550,6 +814,15 @@ export async function startServer(options = {}) {
         ? state.settings.priceWithSoftfile
         : state.settings.pricePrintOnly;
 
+      const linkedOrderId = typeof body.orderId === 'string' && body.orderId.trim() ? body.orderId.trim() : undefined;
+      const linkedOrderCode = typeof body.orderCode === 'string' && body.orderCode.trim() ? body.orderCode.trim().slice(0, 20) : undefined;
+      const linkedCustomerName = typeof body.customerName === 'string' && body.customerName.trim()
+        ? body.customerName.trim().slice(0, 60)
+        : undefined;
+      const linkedPaymentMethod = body.paymentMethod === 'qris' || body.paymentMethod === 'cash'
+        ? body.paymentMethod
+        : 'direct';
+
       const record = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         sessionNumber: sessionNum,
@@ -567,14 +840,37 @@ export async function startServer(options = {}) {
         packageType,
         price,
         driveStatus: packageType === 'print_softfile' ? 'pending' : 'none',
+        ...(linkedCustomerName ? { customerName: linkedCustomerName } : {}),
+        ...(linkedOrderId ? { orderId: linkedOrderId } : {}),
+        ...(linkedOrderCode ? { orderCode: linkedOrderCode } : {}),
+        paymentMethod: linkedPaymentMethod,
       };
+
+      let updatedOrders = state.orders;
+      let orderChanged = false;
+      if (linkedOrderId) {
+        updatedOrders = state.orders.map((o) => {
+          if (o.id !== linkedOrderId) return o;
+          orderChanged = true;
+          return {
+            ...o,
+            status: 'completed',
+            completedAt: now.toISOString(),
+            sessionId: record.id,
+          };
+        });
+      }
 
       const nextState = {
         ...state,
         usedSheets: state.usedSheets + sheetsUsed,
         sessions: [record, ...state.sessions],
+        orders: updatedOrders,
       };
       await writeState(nextState);
+      if (orderChanged) {
+        broadcastOrdersEvent('orders-updated', { orders: nextState.orders });
+      }
       return sendJson(res, 201, {
         session: record,
         state: buildStateResponse(nextState),
@@ -700,12 +996,18 @@ export async function startServer(options = {}) {
       }
 
       const sessionTag = `Sesi-${String(target.sessionNumber).padStart(3, '0')}`;
+      const customerSlug = target.customerName
+        ? target.customerName.replace(/[^a-zA-Z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28)
+        : '';
+      const driveFolderName = customerSlug
+        ? `Natal2026_${sessionTag}_${customerSlug}`
+        : `Natal2026_${sessionTag}_${target.id.slice(-4)}`;
       try {
         const folderRes = await callAppsScript(scriptUrl, {
           action: 'create-folder',
           secret,
           parentFolderId,
-          folderName: `Natal2026_${sessionTag}_${target.id.slice(-4)}`,
+          folderName: driveFolderName,
         });
         const driveFolderId = folderRes.folderId;
         const driveFolderUrl = folderRes.folderUrl;
@@ -887,6 +1189,7 @@ export async function startServer(options = {}) {
         customFrames: [...state.customFrames, frame],
       };
       await writeState(nextState);
+      broadcastOrdersEvent('state-updated', { at: Date.now() });
       return sendJson(res, 201, { frame, state: buildStateResponse(nextState) });
     }
 
@@ -913,6 +1216,7 @@ export async function startServer(options = {}) {
         }));
       const nextState = { ...state, customFrames: remaining };
       await writeState(nextState);
+      broadcastOrdersEvent('state-updated', { at: Date.now() });
       return sendJson(res, 200, buildStateResponse(nextState));
     }
 
@@ -1112,8 +1416,10 @@ export async function startServer(options = {}) {
       throw err;
     }
   }
+  boundPort = actualPort;
 
-  const url = `http://${host}:${actualPort}`;
+  const clientHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
+  const url = `http://${clientHost}:${actualPort}`;
   return {
     server,
     port: actualPort,
@@ -1129,6 +1435,14 @@ export async function startServer(options = {}) {
         }
       }
       sseClients.clear();
+      for (const res of ordersSseClients) {
+        try {
+          res.end();
+        } catch {
+          // ignore
+        }
+      }
+      ordersSseClients.clear();
       await new Promise((resolve) => server.close(() => resolve()));
     },
   };

@@ -26,8 +26,13 @@ Aplikasi desktop dan web offline untuk operasional photobooth acara Natal **GKOI
   - Dilengkapi fitur **Cetak Lembar Katalog (A4)** bernomor `#1` s/d `#10` (termasuk bingkai custom) untuk diletakkan di meja pendaftaran tamu.
 - **QR Code Download Softfile via Google Drive (Paket Rp15.000 vs Rp20.000)**:
   - Pilihan paket langsung di Studio: **Cetak Saja (`Rp15.000`)** atau **Cetak + Softfile QR (`Rp20.000`)** (harga dapat diubah di Pengaturan).
-  - Terintegrasi dengan **Google Apps Script Web App (`Code.gs`)** sekali pasang (tombol **Salin Script** & **Uji Koneksi Drive** tersedia di Pengaturan), membuat folder shareable unik per sesi berisi hasil 300 DPI + seluruh foto asli, dan menampilkan QR Code siap scan di HP customer.
+  - Terintegrasi dengan **Google Apps Script Web App (`Code.gs`)** sekali pasang (tombol **Salin Script**, **Lihat Kode**, **Unduh Code.gs**, dan **Uji Koneksi Drive** tersedia di Pengaturan), membuat folder shareable unik per sesi berisi hasil 300 DPI + seluruh foto asli, dan menampilkan QR Code siap scan di HP customer.
   - Dilengkapi tombol **Upgrade QR** & **Ringkasan Transaksi Acara** di tab **Riwayat & Kuota**, serta input link Google Drive manual sebagai cadangan.
+- **Sistem 3 Operator: Halaman Pelayan `/kasir` (HP/Tablet) & Antrean Real-Time**:
+  - Aplikasi desktop otomatis menyajikan Web App lokal (PWA-ready) di alamat `http://<IP-Laptop>:3026/kasir` untuk HP atau tablet operator pelayan customer dalam 1 Wi-Fi atau Hotspot HP yang sama (tanpa cloud & tanpa install APK).
+  - Alur 3 langkah di `/kasir`: **Input Nama & Paket** > **Pilih Bingkai (pratinjau langsung)** > **Pembayaran QRIS (gambar statis) atau Cash** dengan tombol konfirmasi manual.
+  - Order yang sudah dikonfirmasi langsung masuk ke **Antrean Kasir** di layar Studio laptop secara real-time (lengkap dengan notifikasi suara chime & badge jumlah antrean). Klik **Proses di Studio** untuk otomatis memuat nama pelanggan, paket, dan bingkai.
+  - Mendukung **PIN 4 digit opsional** (nonaktif secara default, dapat diaktifkan dari tab Pengaturan) serta **Rekap Pembayaran QRIS vs Cash** di `/kasir` dan tab **Riwayat & Kuota**.
 - **Impor Bingkai Custom PNG Transparan (Buatan Graphic Designer)**:
   - Graphic designer cukup mengekspor desain **PNG transparan** (`1200x1800 px` Portrait/Strip atau `1800x1200 px` Landscape @ 300 DPI, lubang foto dilubangi transparan 100%, margin aman minimal `40 px`).
   - Aplikasi otomatis mendeteksi lubang foto transparan, mendukung koreksi koordinat manual, langsung tampil di galeri Studio, mendukung Pan & Zoom, dan ikut tercetak di lembar Katalog A4 tanpa perlu build ulang `.exe`.
@@ -69,6 +74,14 @@ Jalankan pada 2 terminal:
 npm run dev:server
 npm run dev:client
 ```
+
+## Cara Menghubungkan HP/Tablet Pelayan (`/kasir`)
+
+1. Hubungkan laptop operator dan HP/Tablet pelayan ke **Wi-Fi gereja atau Hotspot HP yang sama**.
+2. Saat Windows menampilkan pop-up **Windows Defender Firewall** ketika aplikasi dibuka, centang **Private networks** lalu klik **Allow access** agar HP/Tablet dapat mengakses port `3026`.
+3. Di laptop, buka tab **Pengaturan & Katalog** > bagian **Halaman Pelayan (/kasir), QRIS & PIN**.
+4. Unggah gambar **QRIS pembayaran** Anda (serta aktifkan PIN 4 digit jika diperlukan) lalu klik **Simpan Pengaturan**.
+5. Scan QR alamat `/kasir` dari kamera HP/Tablet pelayan (atau buka URL yang tertera di Chrome/Safari). Pilih **Tambahkan ke Layar Utama / Add to Home Screen** agar tampil penuh seperti aplikasi.
 
 ## Pengaturan Printer Borderless (EPSON L3150 / Canon SELPHY)
 

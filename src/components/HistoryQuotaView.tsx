@@ -40,7 +40,7 @@ export function HistoryQuotaView({
   onOpenPrintPreview,
   onOpenQrModal,
 }: HistoryQuotaViewProps) {
-  const { settings, usedSheets, sessions, adjustments, paths } = appState;
+  const { settings, usedSheets, sessions, adjustments, orders, paths } = appState;
   const remaining = Math.max(0, settings.totalQuota - usedSheets);
 
   const printOnlySessions = sessions.filter((s) => s.packageType !== 'print_softfile').length;
@@ -55,6 +55,15 @@ export function HistoryQuotaView({
         : settings.pricePrintOnly),
     0
   );
+
+  const paidOrders = orders.filter(
+    (o) => o.status === 'queued' || o.status === 'in_progress' || o.status === 'completed'
+  );
+  const qrisPaidOrders = paidOrders.filter((o) => o.paymentMethod === 'qris');
+  const cashPaidOrders = paidOrders.filter((o) => o.paymentMethod === 'cash');
+  const totalQrisRevenue = qrisPaidOrders.reduce((sum, o) => sum + (o.price || 0), 0);
+  const totalCashRevenue = cashPaidOrders.reduce((sum, o) => sum + (o.price || 0), 0);
+  const directSessionsCount = sessions.filter((s) => !s.orderId).length;
 
   const [deltaInput, setDeltaInput] = useState<string>('-1');
   const [reasonInput, setReasonInput] = useState<string>('');
@@ -284,7 +293,7 @@ export function HistoryQuotaView({
             </p>
           </div>
         </div>
-        <div className="quota-summary-row" style={{ marginBottom: 0 }}>
+        <div className="quota-summary-row" style={{ marginBottom: paidOrders.length > 0 ? 12 : 0 }}>
           <div className="quota-stat">
             <span className="quota-stat-label">Cetak Saja ({formatRupiah(settings.pricePrintOnly)})</span>
             <strong className="quota-stat-number">{printOnlySessions} sesi</strong>
@@ -294,10 +303,27 @@ export function HistoryQuotaView({
             <strong className="quota-stat-number">{softfileSessions} sesi</strong>
           </div>
           <div className="quota-stat is-highlight">
-            <span className="quota-stat-label">Total Pemasukan</span>
+            <span className="quota-stat-label">Total Pemasukan Sesi</span>
             <strong className="quota-stat-number">{formatRupiah(totalRevenue)}</strong>
           </div>
         </div>
+
+        {paidOrders.length > 0 && (
+          <div className="quota-summary-row" style={{ marginBottom: 0 }}>
+            <div className="quota-stat">
+              <span className="quota-stat-label">Pembayaran QRIS Kasir ({qrisPaidOrders.length} transaksi)</span>
+              <strong className="quota-stat-number">{formatRupiah(totalQrisRevenue)}</strong>
+            </div>
+            <div className="quota-stat">
+              <span className="quota-stat-label">Pembayaran Cash Kasir ({cashPaidOrders.length} transaksi)</span>
+              <strong className="quota-stat-number">{formatRupiah(totalCashRevenue)}</strong>
+            </div>
+            <div className="quota-stat">
+              <span className="quota-stat-label">Total Kasir Lunas / Langsung Studio</span>
+              <strong className="quota-stat-number">{paidOrders.length} / {directSessionsCount}</strong>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Saved Sessions History */}
@@ -338,6 +364,18 @@ export function HistoryQuotaView({
                   <p className="session-meta">
                     Bingkai #{session.frameNumber}: {session.frameName}
                   </p>
+                  {(session.customerName || session.orderCode) && (
+                    <p className="session-meta">
+                      Pelanggan:{' '}
+                      <strong>
+                        {session.orderCode ? `${session.orderCode} - ` : ''}
+                        {session.customerName || 'Tamu'}
+                      </strong>
+                      {session.paymentMethod && session.paymentMethod !== 'direct'
+                        ? ` (${session.paymentMethod === 'qris' ? 'QRIS' : 'Cash'})`
+                        : ''}
+                    </p>
+                  )}
                   <p className="session-meta">
                     Cetak: <strong>{session.printCount}x</strong> | Foto asli: {session.rawUrls.length} file
                   </p>

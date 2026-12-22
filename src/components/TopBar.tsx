@@ -7,6 +7,7 @@ interface TopBarProps {
   settings: AppSettings;
   usedSheets: number;
   sessionCount: number;
+  queuedOrderCount?: number;
 }
 
 export function TopBar({
@@ -15,6 +16,7 @@ export function TopBar({
   settings,
   usedSheets,
   sessionCount,
+  queuedOrderCount = 0,
 }: TopBarProps) {
   const remaining = Math.max(0, settings.totalQuota - usedSheets);
   const ratio = settings.totalQuota > 0 ? Math.min(100, Math.round((usedSheets / settings.totalQuota) * 100)) : 0;
@@ -62,6 +64,11 @@ export function TopBar({
         >
           <CameraIcon />
           <span>Studio Foto</span>
+          {queuedOrderCount > 0 && (
+            <span className="nav-count is-alert" title={`${queuedOrderCount} pelanggan menunggu di antrean`}>
+              {queuedOrderCount}
+            </span>
+          )}
         </button>
         <button
           type="button"

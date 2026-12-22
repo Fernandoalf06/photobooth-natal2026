@@ -4,6 +4,7 @@ import type {
   AppState,
   FrameDefinition,
   LoadedLogos,
+  OrderRecord,
   PhotoSlot,
   PhotoSourceMode,
   PhotoTransform,
@@ -19,6 +20,7 @@ import {
   saveSession,
   saveSessionRawPhoto,
   subscribeWatchEvents,
+  updateOrderStatus,
   updateSettings,
 } from '../utils/api';
 import { build4RPrintHtml, type PrintJob } from '../utils/print';
@@ -33,9 +35,11 @@ import {
   FolderWatchIcon,
   PrinterIcon,
   QrIcon,
+  QueueIcon,
   RetakeIcon,
   SaveDiskIcon,
   ScissorsIcon,
+  SmartphoneIcon,
   TrashIcon,
   UploadIcon,
   VolumeIcon,
@@ -44,10 +48,13 @@ import {
 interface StudioViewProps {
   appState: AppState;
   logos: LoadedLogos;
+  activeOrderId: string;
+  onActiveOrderChange: (orderId: string) => void;
   onStateUpdated: (next: AppState) => void;
   onNotify: (kind: 'success' | 'error' | 'info', message: string) => void;
   onOpenPrintPreview: (job: PrintJob) => void;
   onOpenQrModal: (sessionId: string) => void;
+  onNavigateSettings: () => void;
 }
 
 function formatRupiahShort(amount: number): string {
@@ -75,15 +82,34 @@ async function fetchUrlAsDataUrl(url: string): Promise<string> {
 export function StudioView({
   appState,
   logos,
+  activeOrderId,
+  onActiveOrderChange,
   onStateUpdated,
   onNotify,
   onOpenPrintPreview,
   onOpenQrModal,
+  onNavigateSettings,
 }: StudioViewProps) {
-  const { settings, usedSheets, customFrames } = appState;
+  const { settings, usedSheets, customFrames, orders } = appState;
   const remainingSheets = Math.max(0, settings.totalQuota - usedSheets);
+  const [busyOrderId, setBusyOrderId] = useState<string>('');
 
   const allFrames = useMemo(() => getAllFrames(customFrames), [customFrames]);
+
+  const queuedOrders = useMemo(
+    () => orders.filter((o) => o.status === 'queued').sort((a, b) => a.orderNumber - b.orderNumber),
+    [orders]
+  );
+
+  const activeOrder: OrderRecord | null = useMemo(() => {
+    if (activeOrderId) {
+      const matched = orders.find(
+        (o) => o.id === activeOrderId && (o.status === 'in_progress' || o.status === 'queued')
+      );
+      if (matched) return matched;
+    }
+    return orders.find((o) => o.status === 'in_progress') || null;
+  }, [activeOrderId, orders]);
 
   const [selectedFrameId, setSelectedFrameId] = useState<string>(allFrames[0].id);
   const [frameFilter, setFrameFilter] = useState<FrameFilter>('all');
@@ -542,6 +568,14 @@ export function StudioView({
         countAsPrint: false,
         sheetsUsed: 0,
         packageType,
+        ...(activeOrder
+          ? {
+              orderId: activeOrder.id,
+              orderCode: activeOrder.orderCode,
+              customerName: activeOrder.customerName,
+              paymentMethod: activeOrder.paymentMethod,
+            }
+          : {}),
       });
 
       let latestState = result.state;
@@ -555,8 +589,13 @@ export function StudioView({
 
       onStateUpdated(latestState);
       const tag = `Sesi #${result.session.sessionNumber}`;
-      setLastSavedSessionTag(tag);
+      setLastSavedSessionTag(
+        activeOrder ? `${tag} (${activeOrder.orderCode} - ${activeOrder.customerName})` : tag
+      );
       setLastSavedSessionId(result.session.id);
+      if (activeOrder) {
+        onActiveOrderChange('');
+      }
 
       if (withPrint) {
         onOpenPrintPreview({
@@ -625,12 +664,130 @@ export function StudioView({
     [allFrames]
   );
 
+  const handleStartQueueOrder = async (order: OrderRecord) => {
+    setBusyOrderId(order.id);
+    try {
+      const res = await updateOrderStatus(order.id, { status: 'in_progress' });
+      onStateUpdated(res.state);
+      onActiveOrderChange(order.id);
+      const matchedFrame = allFrames.find((f) => f.id === order.frameId);
+      if (matchedFrame) {
+        setSelectedFrameId(matchedFrame.id);
+      }
+      setPackageType(order.packageType);
+      setSlots(Array.from({ length: matchedFrame ? getEffectiveSlotCount(matchedFrame, stripMode) : effectiveSlotCount }, () => null));
+      setActiveSlotIndex(0);
+      setLastSavedSessionTag('');
+      onNotify(
+        'success',
+        `Memproses ${order.orderCode} (${order.customerName}) dengan Bingkai #${order.frameNumber}.`
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mengambil antrean.');
+    } finally {
+      setBusyOrderId('');
+    }
+  };
+
+  const handleReleaseActiveOrder = async () => {
+    if (!activeOrder) return;
+    setBusyOrderId(activeOrder.id);
+    try {
+      const res = await updateOrderStatus(activeOrder.id, { status: 'queued' });
+      onStateUpdated(res.state);
+      onActiveOrderChange('');
+      onNotify('info', `${activeOrder.orderCode} dikembalikan ke daftar antrean.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mengembalikan antrean.');
+    } finally {
+      setBusyOrderId('');
+    }
+  };
+
   const emptyDemoSlots = useMemo(() => [] as Array<PhotoSlot | null>, []);
 
   return (
     <div className="studio-layout">
       {/* Left/Center Primary Operator Workspace */}
       <section className="studio-stage" aria-label="Area kerja pengambilan foto">
+        {/* Real-Time Queue Bar from /kasir */}
+        <div className="queue-bar-panel" aria-label="Antrean pelanggan dari operator pelayan">
+          {activeOrder && (
+            <div className="queue-active-banner" role="status">
+              <div className="queue-active-info">
+                <span className="kasir-code-pill is-dark">{activeOrder.orderCode}</span>
+                <div>
+                  <strong>Sedang Melayani: {activeOrder.customerName}</strong>
+                  <span>
+                    Bingkai #{activeOrder.frameNumber} {activeOrder.frameName} |{' '}
+                    {activeOrder.packageType === 'print_softfile' ? '+ Softfile QR' : 'Cetak Saja'} |{' '}
+                    {activeOrder.paymentMethod === 'qris' ? 'QRIS' : 'Cash'}
+                    {activeOrder.customerNote ? ` | ${activeOrder.customerNote}` : ''}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={busyOrderId === activeOrder.id}
+                onClick={() => void handleReleaseActiveOrder()}
+              >
+                Kembalikan ke Antrean
+              </button>
+            </div>
+          )}
+
+          {queuedOrders.length > 0 ? (
+            <div className="queue-list-block">
+              <div className="queue-list-head">
+                <span className="queue-head-title">
+                  <QueueIcon width={16} height={16} />
+                  <strong>Antrean Kasir Menunggu ({queuedOrders.length})</strong>
+                </span>
+                <span className="panel-subtitle">Klik Proses di Studio untuk memuat nama, paket, dan bingkai otomatis.</span>
+              </div>
+              <div className="queue-cards-row">
+                {queuedOrders.map((order, idx) => (
+                  <div key={order.id} className="queue-card">
+                    <div className="queue-card-top">
+                      <span className="kasir-code-pill">{order.orderCode}</span>
+                      <span className={`pay-chip is-${order.paymentMethod}`}>
+                        {order.paymentMethod === 'qris' ? 'QRIS' : 'Cash'}
+                      </span>
+                    </div>
+                    <strong className="queue-customer">{order.customerName}</strong>
+                    <span className="queue-meta">
+                      #{order.frameNumber} {order.frameName}
+                    </span>
+                    <span className="queue-meta">
+                      {order.packageType === 'print_softfile' ? '+ Softfile QR' : 'Cetak Saja'} | Posisi #{idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busyOrderId === order.id}
+                      onClick={() => void handleStartQueueOrder(order)}
+                    >
+                      {busyOrderId === order.id ? 'Memuat...' : 'Proses di Studio'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : !activeOrder ? (
+            <div className="queue-empty-strip">
+              <span>
+                <QueueIcon width={16} height={16} />
+                <strong>Antrean Kasir:</strong> 0 menunggu
+              </span>
+              <button type="button" className="queue-link-btn" onClick={onNavigateSettings}>
+                <SmartphoneIcon width={15} height={15} />
+                <span>Atur Akses HP Pelayan (/kasir)</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
+
         {/* Source Mode & Quick Capture Controls */}
         <div className="studio-toolbar">
           <div className="source-tabs" role="tablist" aria-label="Pilih sumber foto">

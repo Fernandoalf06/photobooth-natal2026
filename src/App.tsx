@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { AppState, AppTab, LoadedLogos } from './types';
-import { fetchAppState, recordReprint } from './utils/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AppState, AppTab, LoadedLogos, OrderRecord } from './types';
+import { fetchAppState, recordReprint, subscribeOrderEvents } from './utils/api';
 import { type PrintJob } from './utils/print';
+import { playOrderChime } from './utils/sound';
 import { loadImage } from './frames/renderer';
 import { TopBar } from './components/TopBar';
 import { StudioView } from './components/StudioView';
@@ -9,6 +10,7 @@ import { HistoryQuotaView } from './components/HistoryQuotaView';
 import { SettingsCatalogView } from './components/SettingsCatalogView';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { QrSoftfileModal } from './components/QrSoftfileModal';
+import { KasirApp } from './components/KasirApp';
 import { AlertIcon, CheckIcon, RetakeIcon } from './components/Icons';
 
 interface ToastState {
@@ -17,6 +19,17 @@ interface ToastState {
 }
 
 export default function App() {
+  const isKasirRoute =
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/kasir');
+
+  if (isKasirRoute) {
+    return <KasirApp />;
+  }
+
+  return <OperatorApp />;
+}
+
+function OperatorApp() {
   const [appState, setAppState] = useState<AppState | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string>('');
@@ -25,6 +38,8 @@ export default function App() {
   const [logos, setLogos] = useState<LoadedLogos>({ churchImg: null, committeeImg: null });
   const [activePrintJob, setActivePrintJob] = useState<PrintJob | null>(null);
   const [activeQrSessionId, setActiveQrSessionId] = useState<string>('');
+  const [activeOrderId, setActiveOrderId] = useState<string>('');
+  const knownQueuedIdsRef = useRef<Set<string> | null>(null);
 
   const loadInitialState = useCallback(async () => {
     setLoading(true);
@@ -72,6 +87,43 @@ export default function App() {
   const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => {
     setToast({ kind, message });
   }, []);
+
+  // Subscribe to real-time orders queue from /kasir
+  useEffect(() => {
+    const syncQueuedAlert = (orders: OrderRecord[], isInitial: boolean) => {
+      const queuedNow = orders.filter((o) => o.status === 'queued');
+      if (isInitial || knownQueuedIdsRef.current === null) {
+        knownQueuedIdsRef.current = new Set(queuedNow.map((o) => o.id));
+        return;
+      }
+      const prevSet = knownQueuedIdsRef.current;
+      const newcomers = queuedNow.filter((o) => !prevSet.has(o.id));
+      knownQueuedIdsRef.current = new Set(queuedNow.map((o) => o.id));
+      if (newcomers.length > 0) {
+        const newest = newcomers[0];
+        playOrderChime();
+        notify(
+          'info',
+          `Antrean baru masuk: ${newest.orderCode} (${newest.customerName}) - Bingkai #${newest.frameNumber}`
+        );
+      }
+    };
+
+    const unsubscribe = subscribeOrderEvents({
+      onConnected: (orders) => {
+        syncQueuedAlert(orders, true);
+        setAppState((prev) => (prev ? { ...prev, orders } : prev));
+      },
+      onOrdersUpdated: (orders) => {
+        syncQueuedAlert(orders, false);
+        setAppState((prev) => (prev ? { ...prev, orders } : prev));
+      },
+      onStateUpdated: () => {
+        void fetchAppState().then(setAppState).catch(() => {});
+      },
+    });
+    return () => unsubscribe();
+  }, [notify]);
 
   useEffect(() => {
     if (!toast) return;
@@ -124,6 +176,8 @@ export default function App() {
     ? appState.sessions.find((s) => s.id === activeQrSessionId) || null
     : null;
 
+  const queuedOrderCount = appState.orders.filter((o) => o.status === 'queued').length;
+
   return (
     <div className="app-shell">
       <TopBar
@@ -132,6 +186,7 @@ export default function App() {
         settings={appState.settings}
         usedSheets={appState.usedSheets}
         sessionCount={appState.sessions.length}
+        queuedOrderCount={queuedOrderCount}
       />
 
       <main className="app-main">
@@ -139,10 +194,13 @@ export default function App() {
           <StudioView
             appState={appState}
             logos={logos}
+            activeOrderId={activeOrderId}
+            onActiveOrderChange={setActiveOrderId}
             onStateUpdated={setAppState}
             onNotify={notify}
             onOpenPrintPreview={setActivePrintJob}
             onOpenQrModal={setActiveQrSessionId}
+            onNavigateSettings={() => setActiveTab('settings')}
           />
         )}
         {activeTab === 'history' && (

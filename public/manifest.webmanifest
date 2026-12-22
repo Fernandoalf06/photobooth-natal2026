@@ -1,0 +1,15 @@
+{
+  "name": "Kasir Photobooth Natal 2026",
+  "short_name": "Kasir Natal",
+  "start_url": "/kasir",
+  "display": "standalone",
+  "background_color": "#F7F5F0",
+  "theme_color": "#172B59",
+  "icons": [
+    {
+      "src": "/logos/logo-gkoi.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

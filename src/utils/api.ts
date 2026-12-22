@@ -5,6 +5,9 @@ import type {
   FrameCategory,
   FrameDefinition,
   FrameOrientation,
+  OrderRecord,
+  OrderStatus,
+  PaymentMethod,
   SessionPackageType,
   SessionRecord,
   WatchFile,
@@ -60,6 +63,10 @@ export function saveSession(payload: {
   countAsPrint: boolean;
   sheetsUsed?: number;
   packageType?: SessionPackageType;
+  orderId?: string;
+  orderCode?: string;
+  customerName?: string;
+  paymentMethod?: PaymentMethod | 'direct';
 }): Promise<{ session: SessionRecord; state: AppState }> {
   return requestJson<{ session: SessionRecord; state: AppState }>('/api/sessions/save', {
     method: 'POST',
@@ -207,6 +214,112 @@ export function subscribeWatchEvents(handlers: {
   });
   es.onerror = () => {
     handlers.onError();
+  };
+  return () => {
+    es.close();
+  };
+}
+
+// --- QRIS, Cashier PIN & 3-Operator Orders Queue ---
+
+export function uploadQrisImage(dataUrl: string): Promise<AppState> {
+  return requestJson<AppState>('/api/qris', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dataUrl }),
+  });
+}
+
+export function resetQrisImage(): Promise<AppState> {
+  return requestJson<AppState>('/api/qris', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reset: true }),
+  });
+}
+
+export function verifyKasirPin(pin: string): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>('/api/kasir/verify-pin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin }),
+  });
+}
+
+export function createOrder(payload: {
+  customerName: string;
+  customerNote?: string;
+  packageType: SessionPackageType;
+  frameId: string;
+  frameNumber: number;
+  frameName: string;
+  frameCategory: FrameCategory;
+  paymentMethod: PaymentMethod;
+  markAsPaid?: boolean;
+}): Promise<{ order: OrderRecord; state: AppState }> {
+  return requestJson<{ order: OrderRecord; state: AppState }>('/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateOrderStatus(
+  orderId: string,
+  patch: {
+    status: OrderStatus;
+    paymentMethod?: PaymentMethod;
+    sessionId?: string;
+  }
+): Promise<{ order: OrderRecord; state: AppState }> {
+  return requestJson<{ order: OrderRecord; state: AppState }>(
+    `/api/orders/${encodeURIComponent(orderId)}/status`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }
+  );
+}
+
+export function deleteOrder(orderId: string): Promise<AppState> {
+  return requestJson<AppState>(`/api/orders/${encodeURIComponent(orderId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function subscribeOrderEvents(handlers: {
+  onConnected?: (orders: OrderRecord[]) => void;
+  onOrdersUpdated: (orders: OrderRecord[]) => void;
+  onStateUpdated?: () => void;
+  onError?: () => void;
+}): () => void {
+  const es = new EventSource('/api/orders/events');
+  es.addEventListener('connected', (event) => {
+    try {
+      const data = JSON.parse((event as MessageEvent).data) as { orders?: OrderRecord[] };
+      if (handlers.onConnected && Array.isArray(data.orders)) {
+        handlers.onConnected(data.orders);
+      }
+    } catch {
+      // Ignore malformed SSE payload
+    }
+  });
+  es.addEventListener('orders-updated', (event) => {
+    try {
+      const data = JSON.parse((event as MessageEvent).data) as { orders?: OrderRecord[] };
+      if (Array.isArray(data.orders)) {
+        handlers.onOrdersUpdated(data.orders);
+      }
+    } catch {
+      // Ignore malformed SSE payload
+    }
+  });
+  es.addEventListener('state-updated', () => {
+    handlers.onStateUpdated?.();
+  });
+  es.onerror = () => {
+    handlers.onError?.();
   };
   return () => {
     es.close();
