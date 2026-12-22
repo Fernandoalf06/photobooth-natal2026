@@ -93,6 +93,7 @@ export interface SessionRecord {
   sourceMode: string;
   framedUrl: string;
   framedFileName: string;
+  rawDirName?: string;
   rawUrls: string[];
   printCount: number;
   printedAt: string[];

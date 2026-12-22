@@ -789,16 +789,22 @@ export async function startServer(options = {}) {
       }
 
       const state = await readState();
-      const sessionNum = state.sessions.length + 1;
+      const sessionId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const maxSessionNum = state.sessions.reduce(
+        (max, s) => Math.max(max, Number(s.sessionNumber) || 0),
+        0
+      );
+      const sessionNum = maxSessionNum + 1;
       const sessionTag = `Sesi-${String(sessionNum).padStart(3, '0')}`;
       const now = new Date();
       const stamp = formatSessionTimestamp(now);
+      const rawDirName = `${stamp}_${sessionTag}_${sessionId.slice(-5)}`;
       const frameShortcut = String(body.frameNumber || '01').padStart(2, '0');
       const framedFileName = `${stamp}_${sessionTag}_bingkai-${frameShortcut}.${decodedFramed.ext}`;
       const framedDest = path.join(FRAMED_DIR, framedFileName);
       await fsp.writeFile(framedDest, decodedFramed.buffer);
 
-      const rawSessionDir = path.join(RAW_DIR, sessionTag);
+      const rawSessionDir = path.join(RAW_DIR, rawDirName);
       await fsp.mkdir(rawSessionDir, { recursive: true });
       const rawUrls = [];
       const rawInputs = Array.isArray(body.rawPhotos) ? body.rawPhotos : [];
@@ -807,7 +813,7 @@ export async function startServer(options = {}) {
         if (!decodedRaw) continue;
         const rawName = `slot-${i + 1}.${decodedRaw.ext}`;
         await fsp.writeFile(path.join(rawSessionDir, rawName), decodedRaw.buffer);
-        rawUrls.push(`/saved/raw/${sessionTag}/${rawName}`);
+        rawUrls.push(`/saved/raw/${rawDirName}/${rawName}`);
       }
 
       const countAsPrint = Boolean(body.countAsPrint);
@@ -827,7 +833,7 @@ export async function startServer(options = {}) {
         : 'direct';
 
       const record = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: sessionId,
         sessionNumber: sessionNum,
         createdAt: now.toISOString(),
         frameId: String(body.frameId || ''),
@@ -837,6 +843,7 @@ export async function startServer(options = {}) {
         sourceMode: String(body.sourceMode || 'camera'),
         framedUrl: `/saved/framed/${framedFileName}`,
         framedFileName,
+        rawDirName,
         rawUrls,
         printCount: countAsPrint ? sheetsUsed : 0,
         printedAt: countAsPrint ? [now.toISOString()] : [],
@@ -896,14 +903,17 @@ export async function startServer(options = {}) {
       }
 
       const target = state.sessions[index];
-      const sessionTag = `Sesi-${String(target.sessionNumber).padStart(3, '0')}`;
-      const rawSessionDir = path.join(RAW_DIR, sessionTag);
+      const rawDirName = target.rawDirName || `Sesi-${String(target.sessionNumber).padStart(3, '0')}`;
+      const rawSessionDir = safeResolveWithin(RAW_DIR, rawDirName);
+      if (!rawSessionDir) {
+        return sendError(res, 400, 'Nama folder foto asli tidak valid.');
+      }
       await fsp.mkdir(rawSessionDir, { recursive: true });
 
       const slotIndex = Math.max(1, Math.min(20, Number(body.slotIndex || 1)));
       const rawName = `slot-${slotIndex}.${decodedRaw.ext}`;
       await fsp.writeFile(path.join(rawSessionDir, rawName), decodedRaw.buffer);
-      const rawUrl = `/saved/raw/${sessionTag}/${rawName}`;
+      const rawUrl = `/saved/raw/${rawDirName}/${rawName}`;
 
       const updatedSessions = [...state.sessions];
       const prevUrls = Array.isArray(target.rawUrls) ? target.rawUrls : [];
@@ -1000,12 +1010,17 @@ export async function startServer(options = {}) {
       }
 
       const sessionTag = `Sesi-${String(target.sessionNumber).padStart(3, '0')}`;
+      const orderSlug = target.orderCode
+        ? target.orderCode.replace(/[^a-zA-Z0-9-]+/g, '').slice(0, 16)
+        : '';
       const customerSlug = target.customerName
         ? target.customerName.replace(/[^a-zA-Z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28)
         : '';
-      const driveFolderName = customerSlug
-        ? `Natal2026_${sessionTag}_${customerSlug}`
-        : `Natal2026_${sessionTag}_${target.id.slice(-4)}`;
+      const driveFolderName = orderSlug && customerSlug
+        ? `Natal2026_${orderSlug}_${customerSlug}_${sessionTag}`
+        : customerSlug
+        ? `Natal2026_${sessionTag}_${customerSlug}_${target.id.slice(-5)}`
+        : `Natal2026_${sessionTag}_${target.id.slice(-5)}`;
       try {
         const folderRes = await callAppsScript(scriptUrl, {
           action: 'create-folder',
@@ -1033,24 +1048,26 @@ export async function startServer(options = {}) {
           });
         }
 
-        // Upload each raw slot photo
-        const rawDir = path.join(RAW_DIR, sessionTag);
-        if (fs.existsSync(rawDir)) {
-          const rawFiles = (await fsp.readdir(rawDir)).sort();
-          for (const fname of rawFiles) {
-            const fullPath = path.join(rawDir, fname);
-            const stat = await fsp.stat(fullPath).catch(() => null);
-            if (!stat || !stat.isFile()) continue;
-            const buf = await fsp.readFile(fullPath);
-            await callAppsScript(scriptUrl, {
-              action: 'upload-file',
-              secret,
-              folderId: driveFolderId,
-              fileName: `ASLI_${fname}`,
-              mimeType: getMimeType(fullPath),
-              base64: buf.toString('base64'),
-            });
-          }
+        // Upload strictly the exact raw photos belonging to this session (target.rawUrls)
+        const sessionRawUrls = Array.isArray(target.rawUrls) ? target.rawUrls : [];
+        const uploadedRawPaths = new Set();
+        for (const rawUrl of sessionRawUrls) {
+          if (typeof rawUrl !== 'string' || !rawUrl.startsWith('/saved/raw/')) continue;
+          const relPath = rawUrl.slice('/saved/raw/'.length);
+          const fullPath = safeResolveWithin(RAW_DIR, relPath);
+          if (!fullPath || uploadedRawPaths.has(fullPath)) continue;
+          const stat = await fsp.stat(fullPath).catch(() => null);
+          if (!stat || !stat.isFile()) continue;
+          uploadedRawPaths.add(fullPath);
+          const buf = await fsp.readFile(fullPath);
+          await callAppsScript(scriptUrl, {
+            action: 'upload-file',
+            secret,
+            folderId: driveFolderId,
+            fileName: `ASLI_${path.basename(fullPath)}`,
+            mimeType: getMimeType(fullPath),
+            base64: buf.toString('base64'),
+          });
         }
 
         const latest = await readState();
