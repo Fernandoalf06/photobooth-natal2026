@@ -3264,3 +3264,188 @@ p {
     margin: 0 auto;
   }
 }
+
+/* QR Ready Banner & Modal on /kasir */
+.kasir-qr-ready-banner {
+  background: var(--status-green-soft);
+  border-bottom: 2px solid var(--status-green);
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kasir-qr-ready-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--status-green);
+  min-width: 0;
+}
+
+.kasir-qr-ready-info > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.kasir-qr-ready-info strong {
+  font-size: 0.9rem;
+  color: var(--status-green);
+}
+
+.kasir-qr-ready-info span {
+  font-size: 0.78rem;
+  color: var(--ink-primary);
+}
+
+.kasir-qr-ready-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kasir-qr-modal {
+  width: 100%;
+  max-width: 400px;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.kasir-qr-modal-head {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+
+.kasir-qr-modal-head h2 {
+  margin-top: 4px;
+}
+
+.kasir-qr-modal-stage {
+  padding: 10px;
+  background: #FFFFFF;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 8px 20px rgba(23, 43, 89, 0.08);
+}
+
+.kasir-qr-modal-stage img {
+  display: block;
+  width: 240px;
+  height: 240px;
+}
+
+/* Report Export & Customer List */
+.report-actions-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kasir-export-box {
+  margin-top: 6px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--bg-ground);
+  border: 1px solid var(--border-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kasir-export-box h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--ink-primary);
+}
+
+.kasir-export-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.kasir-export-actions .btn {
+  min-height: 46px;
+  justify-content: center;
+}
+
+.kasir-customer-list {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kasir-customer-list h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--ink-primary);
+}
+
+.kasir-customer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-ground);
+  border: 1px solid var(--border-line);
+}
+
+.kasir-customer-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kasir-customer-info strong {
+  font-size: 0.88rem;
+  color: var(--ink-primary);
+}
+
+.kasir-customer-info span {
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+}
+
+/* Reset Test Data Box */
+.reset-test-box {
+  border-top: 1px dashed var(--border-strong);
+}
+
+.reset-confirm-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--accent-crimson-soft);
+  border: 1px solid var(--accent-crimson);
+  color: var(--accent-crimson);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.reset-confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .kasir-export-actions {
+    grid-template-columns: 1fr;
+  }
+}

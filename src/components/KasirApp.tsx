@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import QRCode from 'qrcode';
 import type {
   AppState,
   FrameDefinition,
@@ -7,6 +8,7 @@ import type {
   OrderStatus,
   PaymentMethod,
   PhotoSlot,
+  QrReadyEvent,
   SessionPackageType,
 } from '../types';
 import { getAllFrames } from '../frames/definitions';
@@ -17,19 +19,33 @@ import {
   fetchAppState,
   subscribeOrderEvents,
   updateOrderStatus,
+  uploadSessionToDrive,
   verifyKasirPin,
 } from '../utils/api';
+import { copyTextReliable } from '../utils/clipboard';
+import {
+  buildWhatsAppSummaryText,
+  computeReportSummary,
+  downloadCashierCsvReport,
+  openMobilePrintableReport,
+  resolveOrderDriveUrl,
+} from '../utils/reports';
+import { playOrderChime } from '../utils/sound';
 import { FrameCanvas } from './FrameCanvas';
 import {
   AlertIcon,
   CheckIcon,
   ChevronLeftIcon,
+  CopyIcon,
+  DownloadIcon,
   LockIcon,
+  PrinterIcon,
   QrIcon,
   QueueIcon,
   RetakeIcon,
   SmartphoneIcon,
   TrashIcon,
+  UploadIcon,
   WalletIcon,
 } from './Icons';
 
@@ -101,6 +117,12 @@ export function KasirApp() {
   const [activeOrder, setActiveOrder] = useState<OrderRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
+  // Softfile QR ready banner & modal on /kasir
+  const [readyQrBanner, setReadyQrBanner] = useState<QrReadyEvent | null>(null);
+  const [activeQrModal, setActiveQrModal] = useState<QrReadyEvent | null>(null);
+  const [modalQrDataUrl, setModalQrDataUrl] = useState<string>('');
+  const [uploadingOrderId, setUploadingOrderId] = useState<string>('');
+
   const emptySlots = useMemo(() => [] as Array<PhotoSlot | null>, []);
 
   const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => {
@@ -154,12 +176,54 @@ export function KasirApp() {
       onStateUpdated: () => {
         void loadState(true);
       },
+      onQrReady: (payload) => {
+        setSseConnected(true);
+        playOrderChime();
+        setReadyQrBanner(payload);
+        notify(
+          'success',
+          `QR Softfile siap: ${payload.orderCode ? `${payload.orderCode} ` : ''}${payload.customerName}`
+        );
+        void loadState(true);
+      },
       onError: () => {
         setSseConnected(false);
       },
     });
     return () => unsubscribe();
-  }, [loadState]);
+  }, [loadState, notify]);
+
+  // Generate QR code image whenever modal opens
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeQrModal?.driveFolderUrl) {
+      setModalQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(activeQrModal.driveFolderUrl, {
+      width: 320,
+      margin: 2,
+      color: { dark: '#172B59', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (!cancelled) setModalQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setModalQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeQrModal]);
+
+  useEffect(() => {
+    if (!activeQrModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveQrModal(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeQrModal]);
 
   // Preload logos for frame previews
   const churchLogoUrl = appState?.settings.churchLogoUrl || '';
@@ -335,6 +399,79 @@ export function KasirApp() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleOpenOrderQr = (order: OrderRecord, driveUrl: string) => {
+    const payload: QrReadyEvent = {
+      sessionId: order.sessionId || '',
+      sessionNumber: 0,
+      orderId: order.id,
+      orderCode: order.orderCode,
+      customerName: order.customerName,
+      frameNumber: order.frameNumber,
+      frameName: order.frameName,
+      driveFolderUrl: driveUrl,
+    };
+    setActiveQrModal(payload);
+    if (readyQrBanner?.orderId === order.id) {
+      setReadyQrBanner(null);
+    }
+  };
+
+  const handleRetryDriveUploadFromKasir = async (order: OrderRecord) => {
+    if (!order.sessionId) {
+      notify('error', 'Order ini belum terhubung ke sesi foto.');
+      return;
+    }
+    setUploadingOrderId(order.id);
+    try {
+      const res = await uploadSessionToDrive(order.sessionId);
+      setAppState(res.state);
+      if (res.session.driveFolderUrl) {
+        handleOpenOrderQr(order, res.session.driveFolderUrl);
+      }
+      notify('success', `Softfile ${order.orderCode} berhasil diunggah ke Google Drive.`);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Gagal mengunggah ke Google Drive.');
+    } finally {
+      setUploadingOrderId('');
+    }
+  };
+
+  const handleCopyDriveLink = async (url: string) => {
+    const ok = await copyTextReliable(url);
+    if (ok) {
+      notify('success', 'Link Google Drive disalin.');
+    } else {
+      notify('info', 'Salin link langsung dari kotak alamat.');
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (!appState) return;
+    const fileName = downloadCashierCsvReport(appState);
+    notify('success', `Laporan Excel/CSV diunduh: ${fileName}`);
+  };
+
+  const handleExportPdf = () => {
+    if (!appState) return;
+    const mode = openMobilePrintableReport(appState);
+    notify(
+      'success',
+      mode === 'opened'
+        ? 'Laporan siap dicetak atau disimpan sebagai PDF.'
+        : 'Laporan HTML diunduh. Buka file lalu pilih Cetak / Simpan PDF.'
+    );
+  };
+
+  const handleCopyWhatsApp = async () => {
+    if (!appState) return;
+    const ok = await copyTextReliable(buildWhatsAppSummaryText(appState));
+    if (ok) {
+      notify('success', 'Ringkasan laporan WhatsApp berhasil disalin.');
+    } else {
+      notify('error', 'Gagal menyalin ringkasan WhatsApp ke clipboard.');
+    }
+  };
+
   if (loading) {
     return (
       <div className="kasir-shell">
@@ -418,14 +555,13 @@ export function KasirApp() {
     .filter((o) => o.status === 'queued')
     .sort((a, b) => a.orderNumber - b.orderNumber);
 
-  const paidOrders = orders.filter(
-    (o) => o.status === 'queued' || o.status === 'in_progress' || o.status === 'completed'
-  );
-  const qrisOrders = paidOrders.filter((o) => o.paymentMethod === 'qris');
-  const cashOrders = paidOrders.filter((o) => o.paymentMethod === 'cash');
-  const totalQris = qrisOrders.reduce((sum, o) => sum + (o.price || 0), 0);
-  const totalCash = cashOrders.reduce((sum, o) => sum + (o.price || 0), 0);
-  const totalPaidRevenue = totalQris + totalCash;
+  const reportSummary = computeReportSummary(appState);
+  const paidOrders = reportSummary.paidOrders;
+  const qrisOrders = reportSummary.qrisOrders;
+  const cashOrders = reportSummary.cashOrders;
+  const totalQris = reportSummary.totalQris;
+  const totalCash = reportSummary.totalCash;
+  const totalPaidRevenue = reportSummary.totalKasirRevenue;
   const printOnlyCount = paidOrders.filter((o) => o.packageType !== 'print_softfile').length;
   const softfileCount = paidOrders.filter((o) => o.packageType === 'print_softfile').length;
 
@@ -488,6 +624,40 @@ export function KasirApp() {
           <span>Rekap Kas</span>
         </button>
       </nav>
+
+      {readyQrBanner && (
+        <div className="kasir-qr-ready-banner" role="status" aria-live="polite">
+          <div className="kasir-qr-ready-info">
+            <QrIcon width={20} height={20} />
+            <div>
+              <strong>
+                QR Siap: {readyQrBanner.orderCode ? `${readyQrBanner.orderCode} - ` : ''}
+                {readyQrBanner.customerName}
+              </strong>
+              <span>Bingkai #{readyQrBanner.frameNumber} {readyQrBanner.frameName}</span>
+            </div>
+          </div>
+          <div className="kasir-qr-ready-actions">
+            <button
+              type="button"
+              className="btn btn-confirm btn-sm"
+              onClick={() => {
+                setActiveQrModal(readyQrBanner);
+                setReadyQrBanner(null);
+              }}
+            >
+              Tampilkan QR
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setReadyQrBanner(null)}
+            >
+              Tutup
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="kasir-main">
         {activeTab === 'new' && (
@@ -857,6 +1027,12 @@ export function KasirApp() {
                     order.status === 'queued'
                       ? queuedFifo.findIndex((q) => q.id === order.id) + 1
                       : 0;
+                  const driveUrl = resolveOrderDriveUrl(order, appState.sessions);
+                  const canRetryDrive =
+                    order.status === 'completed' &&
+                    order.packageType === 'print_softfile' &&
+                    !driveUrl &&
+                    Boolean(order.sessionId);
                   return (
                     <article key={order.id} className={`kasir-order-item is-${order.status}`}>
                       <div className="kasir-order-top">
@@ -877,7 +1053,10 @@ export function KasirApp() {
                         <strong>{formatRupiah(order.price)}</strong> | {formatTime(order.createdAt)}
                         {order.customerNote ? ` | ${order.customerNote}` : ''}
                       </p>
-                      {(order.status === 'unpaid' || order.status === 'queued') && (
+                      {(order.status === 'unpaid' ||
+                        order.status === 'queued' ||
+                        driveUrl ||
+                        canRetryDrive) && (
                         <div className="kasir-order-actions">
                           {order.status === 'unpaid' && (
                             <button
@@ -888,14 +1067,43 @@ export function KasirApp() {
                               Lanjut Bayar
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            disabled={isSubmitting}
-                            onClick={() => void handleCancelOrder(order.id)}
-                          >
-                            Batalkan
-                          </button>
+                          {driveUrl && (
+                            <button
+                              type="button"
+                              className="btn btn-confirm btn-sm"
+                              onClick={() => handleOpenOrderQr(order, driveUrl)}
+                            >
+                              <QrIcon width={16} height={16} />
+                              <span>QR Softfile</span>
+                            </button>
+                          )}
+                          {canRetryDrive && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={uploadingOrderId === order.id}
+                              onClick={() => void handleRetryDriveUploadFromKasir(order)}
+                            >
+                              <UploadIcon width={16} height={16} />
+                              <span>
+                                {uploadingOrderId === order.id
+                                  ? 'Mengunggah...'
+                                  : order.driveStatus === 'error'
+                                  ? 'Ulangi Upload Drive'
+                                  : 'Upload ke Drive'}
+                              </span>
+                            </button>
+                          )}
+                          {(order.status === 'unpaid' || order.status === 'queued') && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={isSubmitting}
+                              onClick={() => void handleCancelOrder(order.id)}
+                            >
+                              Batalkan
+                            </button>
+                          )}
                         </div>
                       )}
                     </article>
@@ -935,9 +1143,149 @@ export function KasirApp() {
                 <span className="kasir-stat-sub">Cetak Saja / + Softfile QR</span>
               </div>
             </div>
+
+            <div className="kasir-export-box">
+              <h3>Ekspor Laporan Acara</h3>
+              <p className="panel-subtitle">
+                Unduh laporan rekap kas dan daftar customer untuk pertanggungjawaban panitia.
+              </p>
+              <div className="kasir-export-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleExportCsv}
+                >
+                  <DownloadIcon />
+                  <span>Unduh Excel (.csv)</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={handleExportPdf}
+                >
+                  <PrinterIcon />
+                  <span>Cetak / Simpan PDF</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void handleCopyWhatsApp()}
+                >
+                  <CopyIcon />
+                  <span>Salin Laporan WA</span>
+                </button>
+              </div>
+            </div>
+
+            {paidOrders.length > 0 && (
+              <div className="kasir-customer-list">
+                <h3>Daftar Customer Lunas ({paidOrders.length})</h3>
+                {paidOrders.map((order) => {
+                  const driveUrl = resolveOrderDriveUrl(order, appState.sessions);
+                  return (
+                    <div key={order.id} className="kasir-customer-row">
+                      <div className="kasir-customer-info">
+                        <strong>
+                          {order.orderCode} - {order.customerName}
+                        </strong>
+                        <span>
+                          #{order.frameNumber} {order.frameName} |{' '}
+                          {order.packageType === 'print_softfile' ? '+ Softfile QR' : 'Cetak Saja'} |{' '}
+                          {order.paymentMethod === 'qris' ? 'QRIS' : 'Cash'} |{' '}
+                          {formatRupiah(order.price)}
+                        </span>
+                      </div>
+                      {driveUrl && (
+                        <button
+                          type="button"
+                          className="btn btn-confirm btn-sm"
+                          onClick={() => handleOpenOrderQr(order, driveUrl)}
+                        >
+                          <QrIcon width={15} height={15} />
+                          <span>QR</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </main>
+
+      {activeQrModal && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setActiveQrModal(null);
+          }}
+        >
+          <div
+            className="kasir-card kasir-qr-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="kasir-qr-modal-title"
+          >
+            <div className="kasir-qr-modal-head">
+              <div>
+                <span className="kasir-code-pill is-dark">
+                  {activeQrModal.orderCode || `Sesi #${activeQrModal.sessionNumber}`}
+                </span>
+                <h2 id="kasir-qr-modal-title">{activeQrModal.customerName}</h2>
+                <p className="panel-subtitle">
+                  Bingkai #{activeQrModal.frameNumber} {activeQrModal.frameName}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setActiveQrModal(null)}
+              >
+                Tutup
+              </button>
+            </div>
+
+            <div className="kasir-qr-modal-stage">
+              {modalQrDataUrl ? (
+                <img
+                  src={modalQrDataUrl}
+                  alt={`QR download ${activeQrModal.customerName}`}
+                  width={260}
+                  height={260}
+                />
+              ) : (
+                <div className="kasir-qr-placeholder">Membuat QR...</div>
+              )}
+            </div>
+            <p className="kasir-qris-hint">
+              Arahkan kamera HP pelanggan ke QR ini untuk mengunduh hasil bingkai 300 DPI dan seluruh foto asli.
+            </p>
+            <div className="qr-link-box" style={{ width: '100%' }}>
+              <code title={activeQrModal.driveFolderUrl}>{activeQrModal.driveFolderUrl}</code>
+            </div>
+            <div className="kasir-secondary-actions" style={{ width: '100%' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleCopyDriveLink(activeQrModal.driveFolderUrl)}
+              >
+                <CopyIcon />
+                <span>Salin Link</span>
+              </button>
+              <a
+                href={activeQrModal.driveFolderUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-secondary"
+              >
+                Buka Drive
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div

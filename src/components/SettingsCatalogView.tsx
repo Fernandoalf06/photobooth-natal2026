@@ -19,6 +19,7 @@ import {
   openSystemFolder,
   resetLogo,
   resetQrisImage,
+  resetTestData,
   testDriveConnection,
   updateSettings,
   uploadLogo,
@@ -83,6 +84,12 @@ export function SettingsCatalogView({
   const [selectedKasirUrl, setSelectedKasirUrl] = useState<string>(defaultKasirUrl);
   const [kasirQrDataUrl, setKasirQrDataUrl] = useState<string>('');
   const [isUploadingQris, setIsUploadingQris] = useState<boolean>(false);
+
+  // Reset test data state
+  const [resetClearOrders, setResetClearOrders] = useState<boolean>(true);
+  const [resetClearSessionsAndQuota, setResetClearSessionsAndQuota] = useState<boolean>(false);
+  const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
+  const [isResettingData, setIsResettingData] = useState<boolean>(false);
 
   useEffect(() => {
     if (kasirUrls.length > 0 && !kasirUrls.includes(selectedKasirUrl)) {
@@ -248,6 +255,28 @@ export function SettingsCatalogView({
       onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus gambar QRIS.');
     } finally {
       setIsUploadingQris(false);
+    }
+  };
+
+  const handleConfirmResetTestData = async () => {
+    if (!resetClearOrders && !resetClearSessionsAndQuota) {
+      onNotify('error', 'Pilih minimal satu jenis data yang ingin dibersihkan.');
+      return;
+    }
+    setIsResettingData(true);
+    try {
+      const next = await resetTestData({
+        clearOrders: resetClearOrders,
+        clearSessions: resetClearSessionsAndQuota,
+        resetQuota: resetClearSessionsAndQuota,
+      });
+      onStateUpdated(next);
+      setShowResetConfirm(false);
+      onNotify('success', 'Data uji coba berhasil dibersihkan. Pengaturan acara, Drive, dan QRIS tetap aman.');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal membersihkan data uji coba.');
+    } finally {
+      setIsResettingData(false);
     }
   };
 
@@ -912,6 +941,72 @@ export function SettingsCatalogView({
                 </span>
               </label>
             </div>
+          </div>
+
+          {/* Reset Test Data Before Event */}
+          <div className="settings-block reset-test-box">
+            <h3>Bersihkan Data Uji Coba (Sebelum Acara)</h3>
+            <p className="panel-subtitle">
+              Menghapus data tes sebelum hari-H tanpa mengubah nama gereja, logo, harga paket, gambar QRIS, bingkai custom, atau koneksi Google Drive.
+            </p>
+            <div className="checkbox-stack">
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={resetClearOrders}
+                  onChange={(e) => setResetClearOrders(e.target.checked)}
+                />
+                <span>
+                  Hapus semua antrean &amp; rekap kas <code>/kasir</code> ({appState.orders.length} order)
+                </span>
+              </label>
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={resetClearSessionsAndQuota}
+                  onChange={(e) => setResetClearSessionsAndQuota(e.target.checked)}
+                />
+                <span>
+                  Hapus daftar riwayat sesi ({appState.sessions.length} sesi) &amp; reset kertas terpakai ke 0 (file foto di folder disk tetap aman)
+                </span>
+              </label>
+            </div>
+
+            {!showResetConfirm ? (
+              <div className="drive-actions-row">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!resetClearOrders && !resetClearSessionsAndQuota}
+                  onClick={() => setShowResetConfirm(true)}
+                >
+                  <TrashIcon />
+                  <span>Bersihkan Data Uji Coba</span>
+                </button>
+              </div>
+            ) : (
+              <div className="reset-confirm-bar" role="alert">
+                <span>Yakin ingin menghapus data terpilih dari aplikasi?</span>
+                <div className="reset-confirm-actions">
+                  <button
+                    type="button"
+                    className="btn btn-accent btn-sm"
+                    disabled={isResettingData}
+                    onClick={() => void handleConfirmResetTestData()}
+                  >
+                    {isResettingData ? 'Membersihkan...' : 'Ya, Bersihkan Sekarang'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={isResettingData}
+                    onClick={() => setShowResetConfirm(false)}
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </form>
 

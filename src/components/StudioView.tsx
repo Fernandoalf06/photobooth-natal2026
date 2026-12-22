@@ -22,6 +22,7 @@ import {
   subscribeWatchEvents,
   updateOrderStatus,
   updateSettings,
+  uploadSessionToDrive,
 } from '../utils/api';
 import { build4RPrintHtml, type PrintJob } from '../utils/print';
 import { playCountdownBeep, playShutterClick } from '../utils/sound';
@@ -610,9 +611,36 @@ export function StudioView({
           isStrip: selectedFrame.category === 'strip',
         });
       } else if (packageType === 'print_softfile') {
-        onOpenQrModal(result.session.id);
+        onNotify(
+          'info',
+          `${tag} disimpan. QR akan dikirim ke HP Pelayan (/kasir) setelah upload Google Drive selesai.`
+        );
       } else {
         onNotify('success', `${tag} disimpan sebagai softcopy 300 DPI tanpa mengurangi kuota cetak.`);
+      }
+
+      if (packageType === 'print_softfile') {
+        if (settings.googleDriveScriptUrl) {
+          onNotify('info', `Mengunggah softfile ${tag} ke Google Drive di latar belakang...`);
+          void (async () => {
+            try {
+              const uploaded = await uploadSessionToDrive(result.session.id);
+              onStateUpdated(uploaded.state);
+              onNotify(
+                'success',
+                `Softfile ${tag} selesai diunggah. QR otomatis dikirim ke HP Pelayan (/kasir).`
+              );
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Gagal upload ke Google Drive.';
+              onNotify('error', `Upload Drive ${tag} gagal: ${msg}`);
+            }
+          })();
+        } else {
+          onNotify(
+            'info',
+            `URL Google Apps Script belum dipasang. Atur di Pengaturan atau gunakan tombol QR cadangan di Riwayat & Kuota.`
+          );
+        }
       }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan sesi foto.');

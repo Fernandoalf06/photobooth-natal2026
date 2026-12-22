@@ -2,7 +2,13 @@ import { useState, type FormEvent } from 'react';
 import type { AppState, SessionRecord } from '../types';
 import { adjustQuota, deleteSession, openSystemFolder } from '../utils/api';
 import { build4RPrintHtml, type PrintJob } from '../utils/print';
-import { DownloadIcon, FolderOpenIcon, PrinterIcon, QrIcon, TrashIcon } from './Icons';
+import { copyTextReliable } from '../utils/clipboard';
+import {
+  buildPrintableReportHtml,
+  buildWhatsAppSummaryText,
+  downloadCashierCsvReport,
+} from '../utils/reports';
+import { CopyIcon, DownloadIcon, FolderOpenIcon, PrinterIcon, QrIcon, TrashIcon } from './Icons';
 
 interface HistoryQuotaViewProps {
   appState: AppState;
@@ -176,6 +182,31 @@ export function HistoryQuotaView({
     }
   };
 
+  const handleExportCsv = () => {
+    const fileName = downloadCashierCsvReport(appState);
+    onNotify('success', `Laporan Excel/CSV diunduh: ${fileName}`);
+  };
+
+  const handlePreviewReportPdf = () => {
+    onOpenPrintPreview({
+      kind: 'a4',
+      title: 'Laporan Rekap Kas & Customer (A4)',
+      subtitle: `${settings.churchName} | ${settings.eventDate}`,
+      html: buildPrintableReportHtml(appState, false),
+      orientation: 'portrait',
+      fileName: 'Laporan-Photobooth-Natal-2026.pdf',
+    });
+  };
+
+  const handleCopyWhatsApp = async () => {
+    const ok = await copyTextReliable(buildWhatsAppSummaryText(appState));
+    if (ok) {
+      onNotify('success', 'Ringkasan laporan WhatsApp berhasil disalin.');
+    } else {
+      onNotify('error', 'Gagal menyalin ringkasan laporan ke clipboard.');
+    }
+  };
+
   return (
     <div className="subpage-container">
       {/* Quota Control Section */}
@@ -291,6 +322,20 @@ export function HistoryQuotaView({
             <p className="panel-subtitle">
               Dihitung otomatis dari {sessions.length} sesi tersimpan (Cetak Saja {formatRupiah(settings.pricePrintOnly)}, + Softfile QR {formatRupiah(settings.priceWithSoftfile)}).
             </p>
+          </div>
+          <div className="report-actions-row">
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleExportCsv}>
+              <DownloadIcon />
+              <span>Unduh Excel (.csv)</span>
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handlePreviewReportPdf}>
+              <PrinterIcon />
+              <span>Cetak / PDF</span>
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void handleCopyWhatsApp()}>
+              <CopyIcon />
+              <span>Salin WA</span>
+            </button>
           </div>
         </div>
         <div className="quota-summary-row" style={{ marginBottom: paidOrders.length > 0 ? 12 : 0 }}>

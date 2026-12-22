@@ -235,10 +235,6 @@ function OperatorApp() {
               const updated = await recordReprint(job.sessionId, copies);
               setAppState(updated);
               notify('success', `${job.title} dikirim ke printer (${copies} lembar).`);
-              const matchedSession = updated.sessions.find((s) => s.id === job.sessionId);
-              if (matchedSession && matchedSession.packageType === 'print_softfile') {
-                setActiveQrSessionId(matchedSession.id);
-              }
             } else {
               notify('success', `${job.title} dikirim ke printer (${copies} lembar).`);
             }

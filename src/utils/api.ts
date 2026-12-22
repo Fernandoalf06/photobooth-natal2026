@@ -8,6 +8,7 @@ import type {
   OrderRecord,
   OrderStatus,
   PaymentMethod,
+  QrReadyEvent,
   SessionPackageType,
   SessionRecord,
   WatchFile,
@@ -186,6 +187,18 @@ export function openSystemFolder(target: 'output' | 'watch'): Promise<{ opened: 
   });
 }
 
+export function resetTestData(options: {
+  clearOrders?: boolean;
+  clearSessions?: boolean;
+  resetQuota?: boolean;
+}): Promise<AppState> {
+  return requestJson<AppState>('/api/system/reset-test-data', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  });
+}
+
 export function subscribeWatchEvents(handlers: {
   onConnected: (watchFolderPath: string) => void;
   onNewPhoto: (file: WatchFile) => void;
@@ -292,6 +305,7 @@ export function subscribeOrderEvents(handlers: {
   onConnected?: (orders: OrderRecord[]) => void;
   onOrdersUpdated: (orders: OrderRecord[]) => void;
   onStateUpdated?: () => void;
+  onQrReady?: (payload: QrReadyEvent) => void;
   onError?: () => void;
 }): () => void {
   const es = new EventSource('/api/orders/events');
@@ -317,6 +331,16 @@ export function subscribeOrderEvents(handlers: {
   });
   es.addEventListener('state-updated', () => {
     handlers.onStateUpdated?.();
+  });
+  es.addEventListener('qr-ready', (event) => {
+    try {
+      const data = JSON.parse((event as MessageEvent).data) as QrReadyEvent;
+      if (data && data.driveFolderUrl) {
+        handlers.onQrReady?.(data);
+      }
+    } catch {
+      // Ignore malformed SSE payload
+    }
   });
   es.onerror = () => {
     handlers.onError?.();

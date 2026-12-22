@@ -328,6 +328,9 @@ export async function startServer(options = {}) {
             frameCategory: o.frameCategory === 'strip' ? 'strip' : 'single',
             paymentMethod: o.paymentMethod === 'cash' ? 'cash' : 'qris',
             status: validOrderStatuses.has(o.status) ? o.status : 'queued',
+            ...(typeof o.driveFolderUrl === 'string' && o.driveFolderUrl ? { driveFolderUrl: o.driveFolderUrl } : {}),
+            ...(o.driveStatus ? { driveStatus: o.driveStatus } : {}),
+            ...(typeof o.driveError === 'string' && o.driveError ? { driveError: o.driveError } : {}),
           }))
         : [];
       return {
@@ -857,6 +860,7 @@ export async function startServer(options = {}) {
             status: 'completed',
             completedAt: now.toISOString(),
             sessionId: record.id,
+            driveStatus: packageType === 'print_softfile' ? 'pending' : 'none',
           };
         });
       }
@@ -1055,7 +1059,7 @@ export async function startServer(options = {}) {
           return sendError(res, 404, 'Sesi tidak ditemukan setelah upload.');
         }
         const updatedSessions = [...latest.sessions];
-        updatedSessions[latestIdx] = {
+        const updatedSession = {
           ...updatedSessions[latestIdx],
           packageType: 'print_softfile',
           price: latest.settings.priceWithSoftfile,
@@ -1063,10 +1067,44 @@ export async function startServer(options = {}) {
           driveStatus: 'uploaded',
           driveError: '',
         };
-        const nextState = { ...latest, sessions: updatedSessions };
+        updatedSessions[latestIdx] = updatedSession;
+
+        let linkedOrder = null;
+        const updatedOrders = latest.orders.map((o) => {
+          const isMatch =
+            (updatedSession.orderId && o.id === updatedSession.orderId) ||
+            o.sessionId === updatedSession.id;
+          if (!isMatch) return o;
+          linkedOrder = {
+            ...o,
+            packageType: 'print_softfile',
+            price: latest.settings.priceWithSoftfile,
+            driveFolderUrl,
+            driveStatus: 'uploaded',
+            driveError: '',
+          };
+          return linkedOrder;
+        });
+
+        const nextState = { ...latest, sessions: updatedSessions, orders: updatedOrders };
         await writeState(nextState);
+        broadcastOrdersEvent('orders-updated', { orders: nextState.orders });
+        broadcastOrdersEvent('state-updated', { at: Date.now() });
+        broadcastOrdersEvent('qr-ready', {
+          sessionId: updatedSession.id,
+          sessionNumber: updatedSession.sessionNumber,
+          orderId: linkedOrder?.id || updatedSession.orderId,
+          orderCode: linkedOrder?.orderCode || updatedSession.orderCode,
+          customerName:
+            linkedOrder?.customerName ||
+            updatedSession.customerName ||
+            `Sesi #${updatedSession.sessionNumber}`,
+          frameNumber: updatedSession.frameNumber,
+          frameName: updatedSession.frameName,
+          driveFolderUrl,
+        });
         return sendJson(res, 200, {
-          session: updatedSessions[latestIdx],
+          session: updatedSession,
           state: buildStateResponse(nextState),
         });
       } catch (err) {
@@ -1075,14 +1113,30 @@ export async function startServer(options = {}) {
         const latestIdx = latest.sessions.findIndex((s) => s.id === id);
         if (latestIdx !== -1) {
           const updatedSessions = [...latest.sessions];
-          updatedSessions[latestIdx] = {
+          const erroredSession = {
             ...updatedSessions[latestIdx],
             packageType: 'print_softfile',
             price: latest.settings.priceWithSoftfile,
             driveStatus: 'error',
             driveError: message,
           };
-          await writeState({ ...latest, sessions: updatedSessions });
+          updatedSessions[latestIdx] = erroredSession;
+          const updatedOrders = latest.orders.map((o) => {
+            const isMatch =
+              (erroredSession.orderId && o.id === erroredSession.orderId) ||
+              o.sessionId === erroredSession.id;
+            if (!isMatch) return o;
+            return {
+              ...o,
+              packageType: 'print_softfile',
+              price: latest.settings.priceWithSoftfile,
+              driveStatus: 'error',
+              driveError: message,
+            };
+          });
+          await writeState({ ...latest, sessions: updatedSessions, orders: updatedOrders });
+          broadcastOrdersEvent('orders-updated', { orders: updatedOrders });
+          broadcastOrdersEvent('state-updated', { at: Date.now() });
         }
         return sendError(res, 502, message);
       }
@@ -1103,7 +1157,7 @@ export async function startServer(options = {}) {
       const updatedSessions = [...state.sessions];
       const target = updatedSessions[index];
       const upgradePackage = body.upgradePackage !== false;
-      updatedSessions[index] = {
+      const updatedSession = {
         ...target,
         driveFolderUrl,
         driveStatus: 'uploaded',
@@ -1111,8 +1165,42 @@ export async function startServer(options = {}) {
         packageType: upgradePackage ? 'print_softfile' : target.packageType,
         price: upgradePackage ? state.settings.priceWithSoftfile : target.price,
       };
-      const nextState = { ...state, sessions: updatedSessions };
+      updatedSessions[index] = updatedSession;
+
+      let linkedOrder = null;
+      const updatedOrders = state.orders.map((o) => {
+        const isMatch =
+          (updatedSession.orderId && o.id === updatedSession.orderId) ||
+          o.sessionId === updatedSession.id;
+        if (!isMatch) return o;
+        linkedOrder = {
+          ...o,
+          driveFolderUrl,
+          driveStatus: 'uploaded',
+          driveError: '',
+          packageType: upgradePackage ? 'print_softfile' : o.packageType,
+          price: upgradePackage ? state.settings.priceWithSoftfile : o.price,
+        };
+        return linkedOrder;
+      });
+
+      const nextState = { ...state, sessions: updatedSessions, orders: updatedOrders };
       await writeState(nextState);
+      broadcastOrdersEvent('orders-updated', { orders: nextState.orders });
+      broadcastOrdersEvent('state-updated', { at: Date.now() });
+      broadcastOrdersEvent('qr-ready', {
+        sessionId: updatedSession.id,
+        sessionNumber: updatedSession.sessionNumber,
+        orderId: linkedOrder?.id || updatedSession.orderId,
+        orderCode: linkedOrder?.orderCode || updatedSession.orderCode,
+        customerName:
+          linkedOrder?.customerName ||
+          updatedSession.customerName ||
+          `Sesi #${updatedSession.sessionNumber}`,
+        frameNumber: updatedSession.frameNumber,
+        frameName: updatedSession.frameName,
+        driveFolderUrl,
+      });
       return sendJson(res, 200, buildStateResponse(nextState));
     }
 
@@ -1322,6 +1410,26 @@ export async function startServer(options = {}) {
       } catch {
         return sendError(res, 500, 'Gagal membuka folder di Explorer.');
       }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/system/reset-test-data') {
+      const body = await parseJsonBody(req);
+      const clearOrders = body.clearOrders !== false;
+      const clearSessions = body.clearSessions === true;
+      const resetQuota = body.resetQuota === true;
+
+      const state = await readState();
+      const nextState = {
+        ...state,
+        orders: clearOrders ? [] : state.orders,
+        sessions: clearSessions ? [] : state.sessions,
+        usedSheets: resetQuota ? 0 : state.usedSheets,
+        adjustments: resetQuota ? [] : state.adjustments,
+      };
+      await writeState(nextState);
+      broadcastOrdersEvent('orders-updated', { orders: nextState.orders });
+      broadcastOrdersEvent('state-updated', { at: Date.now() });
+      return sendJson(res, 200, buildStateResponse(nextState));
     }
 
     return sendError(res, 404, 'Endpoint API tidak ditemukan.');

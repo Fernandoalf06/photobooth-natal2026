@@ -33,6 +33,20 @@ export interface OrderRecord {
   paymentMethod: PaymentMethod;
   status: OrderStatus;
   sessionId?: string;
+  driveFolderUrl?: string;
+  driveStatus?: DriveSyncStatus;
+  driveError?: string;
+}
+
+export interface QrReadyEvent {
+  sessionId: string;
+  sessionNumber: number;
+  orderId?: string;
+  orderCode?: string;
+  customerName: string;
+  frameNumber: number;
+  frameName: string;
+  driveFolderUrl: string;
 }
 
 export interface CustomSlotRect {
