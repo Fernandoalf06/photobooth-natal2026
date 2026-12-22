@@ -84,6 +84,48 @@ function parseJsonBody(req) {
   });
 }
 
+function parseRawBody(req, maxBytes = 50 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let tooLarge = false;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      if (!tooLarge) {
+        chunks.push(chunk);
+      }
+    });
+    req.on('end', () => {
+      if (tooLarge) {
+        const err = new Error('Ukuran file foto melebihi batas 50 MB.');
+        err.statusCode = 413;
+        reject(err);
+        return;
+      }
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', reject);
+  });
+}
+
+function detectImageExtFromBuffer(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png';
+  if (
+    buf.slice(0, 4).toString('ascii') === 'RIFF' &&
+    buf.slice(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return null;
+}
+
 function decodeDataUrl(dataUrl) {
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return null;
   const markerIdx = dataUrl.indexOf(';base64,');
@@ -223,6 +265,7 @@ function getLanNetworkInfo(port) {
     port,
     lanUrls: uniqueIps.map((ip) => `http://${ip}:${port}`),
     kasirUrls: uniqueIps.map((ip) => `http://${ip}:${port}/kasir`),
+    kameraUrls: uniqueIps.map((ip) => `http://${ip}:${port}/kamera`),
   };
 }
 
@@ -362,6 +405,22 @@ export async function startServer(options = {}) {
   const ordersSseClients = new Set();
   let activeWatchDir = DEFAULT_WATCH_DIR;
   const knownWatchState = new Map();
+  let studioStatus = {
+    updatedAt: new Date().toISOString(),
+    frameId: 'classic-red-gold',
+    frameNumber: 1,
+    frameName: 'Classic Red & Gold',
+    frameCategory: 'single',
+    frameOrientation: 'landscape',
+    totalSlots: 1,
+    filledCount: 0,
+    activeSlotIndex: 0,
+    filledSlots: [false],
+    orderCode: '',
+    customerName: '',
+    packageType: 'print_only',
+    acceptRemoteCamera: true,
+  };
 
   function broadcastSse(eventName, data) {
     const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -627,12 +686,109 @@ export async function startServer(options = {}) {
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
       });
-      res.write(`event: connected\ndata: ${JSON.stringify({ orders: state.orders })}\n\n`);
+      res.write(`event: connected\ndata: ${JSON.stringify({ orders: state.orders, studioStatus })}\n\n`);
       ordersSseClients.add(res);
       req.on('close', () => {
         ordersSseClients.delete(res);
       });
       return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/studio/status') {
+      return sendJson(res, 200, { studioStatus });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/studio/status') {
+      const body = await parseJsonBody(req);
+      const totalSlots = Math.max(1, Math.min(16, Math.round(Number(body.totalSlots) || 1)));
+      const filledSlots = Array.isArray(body.filledSlots)
+        ? body.filledSlots.slice(0, totalSlots).map(Boolean)
+        : Array.from({ length: totalSlots }, () => false);
+      while (filledSlots.length < totalSlots) filledSlots.push(false);
+      const filledCount = filledSlots.filter(Boolean).length;
+      const activeSlotIndex = Math.max(
+        0,
+        Math.min(totalSlots - 1, Math.round(Number(body.activeSlotIndex) || 0))
+      );
+
+      studioStatus = {
+        updatedAt: new Date().toISOString(),
+        frameId: String(body.frameId || studioStatus.frameId).slice(0, 80),
+        frameNumber: Math.max(1, Math.round(Number(body.frameNumber) || 1)),
+        frameName: String(body.frameName || 'Bingkai Natal').slice(0, 80),
+        frameCategory: body.frameCategory === 'strip' ? 'strip' : 'single',
+        frameOrientation: body.frameOrientation === 'portrait' ? 'portrait' : 'landscape',
+        totalSlots,
+        filledCount,
+        activeSlotIndex,
+        filledSlots,
+        orderCode: typeof body.orderCode === 'string' ? body.orderCode.trim().slice(0, 20) : '',
+        customerName: typeof body.customerName === 'string' ? body.customerName.trim().slice(0, 60) : '',
+        packageType: body.packageType === 'print_softfile' ? 'print_softfile' : 'print_only',
+        acceptRemoteCamera: body.acceptRemoteCamera !== false,
+      };
+      broadcastOrdersEvent('studio-status', studioStatus);
+      return sendJson(res, 200, { studioStatus });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/camera/upload') {
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      let decoded = null;
+      let sourceLabel = 'iPhone /kamera';
+
+      if (contentType.includes('application/json')) {
+        const body = await parseJsonBody(req);
+        decoded = decodeDataUrl(body.dataUrl);
+        if (typeof body.source === 'string' && body.source.trim()) {
+          sourceLabel = body.source.trim().slice(0, 40);
+        }
+      } else {
+        const rawBuf = await parseRawBody(req);
+        const ext = detectImageExtFromBuffer(rawBuf);
+        if (ext) {
+          decoded = { ext, buffer: rawBuf };
+          sourceLabel = 'iOS Shortcut';
+        }
+      }
+
+      if (!decoded || !decoded.buffer || decoded.buffer.length === 0) {
+        return sendError(res, 400, 'File foto tidak valid. Gunakan format JPEG, PNG, atau WebP.');
+      }
+
+      const state = await readState();
+      await updateWatcherTarget(state.settings.watchFolderPath || DEFAULT_WATCH_DIR);
+      await fsp.mkdir(activeWatchDir, { recursive: true });
+
+      const now = new Date();
+      const stamp = formatSessionTimestamp(now);
+      const uniqueSuffix = Math.random().toString(36).slice(2, 6);
+      const fileName = `iPhone_${stamp}_${uniqueSuffix}.${decoded.ext}`;
+      const fullPath = path.join(activeWatchDir, fileName);
+      await fsp.writeFile(fullPath, decoded.buffer);
+      const fstat = await fsp.stat(fullPath);
+
+      knownWatchState.set(fileName, {
+        size: fstat.size,
+        mtimeMs: fstat.mtimeMs,
+        stableCount: 2,
+        emitted: true,
+      });
+
+      const filePayload = {
+        name: fileName,
+        size: fstat.size,
+        mtimeMs: fstat.mtimeMs,
+        url: `/api/watch/file?name=${encodeURIComponent(fileName)}&t=${Math.floor(fstat.mtimeMs)}`,
+        source: sourceLabel,
+      };
+
+      broadcastSse('new-photo', filePayload);
+      broadcastOrdersEvent('camera-photo', filePayload);
+      return sendJson(res, 201, {
+        ok: true,
+        file: filePayload,
+        studioStatus,
+      });
     }
 
     if (req.method === 'GET' && pathname === '/api/orders') {

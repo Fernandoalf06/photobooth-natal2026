@@ -3449,3 +3449,286 @@ p {
     grid-template-columns: 1fr;
   }
 }
+
+/* =========================================================
+   iPhone Remote Camera (/kamera) & Laptop Remote Toggle
+   ========================================================= */
+
+.queue-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.studio-remote-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-ground);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.studio-remote-toggle.is-active {
+  background: var(--status-green-soft);
+  border-color: var(--status-green);
+  color: var(--status-green);
+}
+
+.shortcut-guide-box {
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--bg-ground);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+
+.shortcut-steps-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kamera-shell {
+  min-height: 100vh;
+  background: var(--bg-ground);
+  color: var(--ink-primary);
+  display: flex;
+  flex-direction: column;
+}
+
+.kamera-main {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 14px 12px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kamera-status-card {
+  gap: 10px;
+}
+
+.kamera-status-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kamera-eyebrow {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-secondary);
+}
+
+.kamera-status-top h2 {
+  margin-top: 2px;
+}
+
+.kamera-orientation-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  background: var(--status-gold-bg);
+  color: var(--status-gold-text);
+}
+
+.kamera-orientation-pill.is-portrait {
+  background: #EEF2FF;
+  border-color: #3B4E8A;
+  color: var(--ink-primary);
+}
+
+.kamera-frame-label {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--ink-secondary);
+}
+
+.kamera-slot-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-ground);
+  border: 1px solid var(--border-line);
+}
+
+.kamera-slot-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+}
+
+.kamera-slot-dots {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kamera-slot-dot {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 2px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 0.82rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.kamera-slot-dot.is-filled {
+  background: var(--status-green);
+  border-color: var(--status-green);
+  color: #FFFFFF;
+}
+
+.kamera-slot-dot.is-target {
+  border-color: var(--accent-crimson);
+  box-shadow: 0 0 0 3px rgba(185, 43, 39, 0.18);
+  color: var(--accent-crimson);
+}
+
+.kamera-slot-dot.is-filled.is-target {
+  color: #FFFFFF;
+}
+
+.kamera-capture-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kamera-btn-primary {
+  width: 100%;
+  min-height: 62px;
+  font-size: 1.02rem;
+  justify-content: center;
+}
+
+.kamera-btn-secondary {
+  width: 100%;
+  min-height: 54px;
+  font-size: 0.96rem;
+  justify-content: center;
+}
+
+.kamera-quality-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+}
+
+.kamera-quality-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kamera-tip-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-ground);
+  border: 1px solid var(--border-line);
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+}
+
+.inline-alert.is-info {
+  background: #EEF2FF;
+  border: 1px solid #3B4E8A;
+  color: var(--ink-primary);
+}
+
+.kamera-sent-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (min-width: 520px) {
+  .kamera-sent-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.kamera-sent-card {
+  border: 1px solid var(--border-line);
+  border-radius: 8px;
+  background: var(--bg-ground);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.kamera-sent-card img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  display: block;
+  background: var(--bg-subtle);
+}
+
+.kamera-sent-meta {
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kamera-sent-name {
+  font-size: 0.72rem;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kamera-sent-badge {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.kamera-sent-badge.is-sent {
+  color: var(--status-green);
+}
+
+.kamera-sent-badge.is-error {
+  color: var(--accent-crimson);
+}

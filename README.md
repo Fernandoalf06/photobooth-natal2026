@@ -77,6 +77,15 @@ npm run dev:server
 npm run dev:client
 ```
 
+## Cara Menggunakan iPhone 15 Pro Max Sebagai Kamera Wireless (`/kamera`)
+
+Tidak perlu sewa DSLR atau install aplikasi webcam berbayar. Operator kamera dapat langsung memakai kamera asli iPhone 15 Pro Max (Smart HDR, tanpa kabel) lewat Wi-Fi/Hotspot lokal yang sama:
+1. Di laptop, buka tab **Pengaturan & Katalog** > bagian **Kamera HP / iPhone 15 Pro Max (`/kamera`)**.
+2. Scan QR berwarna merah dari kamera iPhone untuk membuka `http://<IP-Laptop>:3026/kamera` di Safari.
+3. Layar iPhone otomatis menampilkan nama pelanggan, bingkai pilihan, panduan orientasi (**Tegak/Portrait** atau **Mendatar/Landscape**), dan progres slot secara real-time.
+4. Gunakan tombol **Ambil 1 Foto (Kamera Asli iPhone)** atau **Pilih & Kirim Banyak Foto (Galeri)** untuk mengirim 6/8 pose berurutan ke Studio laptop (otomatis dikonversi dari HEIC ke JPEG `2400 px` yang tajam dan ringan).
+5. **Opsional Action Button iPhone 15 Pro Max**: buka **Panduan iOS Shortcut (Action Button)** di Pengaturan laptop untuk menghubungkan endpoint `POST /api/camera/upload` langsung ke tombol fisik di sisi iPhone.
+
 ## Cara Menghubungkan HP/Tablet Pelayan (`/kasir`)
 
 1. Hubungkan laptop operator dan HP/Tablet pelayan ke **Wi-Fi gereja atau Hotspot HP yang sama**.

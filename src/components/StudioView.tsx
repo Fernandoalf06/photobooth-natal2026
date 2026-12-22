@@ -17,6 +17,7 @@ import { DEFAULT_PHOTO_TRANSFORM, renderHighResExport } from '../frames/renderer
 import {
   fetchWatchStatus,
   openSystemFolder,
+  publishStudioStatus,
   saveSession,
   saveSessionRawPhoto,
   subscribeWatchEvents,
@@ -51,6 +52,8 @@ interface StudioViewProps {
   logos: LoadedLogos;
   activeOrderId: string;
   onActiveOrderChange: (orderId: string) => void;
+  incomingCameraPhotos: WatchFile[];
+  onConsumeCameraPhoto: (fileName: string) => void;
   onStateUpdated: (next: AppState) => void;
   onNotify: (kind: 'success' | 'error' | 'info', message: string) => void;
   onOpenPrintPreview: (job: PrintJob) => void;
@@ -85,6 +88,8 @@ export function StudioView({
   logos,
   activeOrderId,
   onActiveOrderChange,
+  incomingCameraPhotos,
+  onConsumeCameraPhoto,
   onStateUpdated,
   onNotify,
   onOpenPrintPreview,
@@ -94,6 +99,9 @@ export function StudioView({
   const { settings, usedSheets, customFrames, orders } = appState;
   const remainingSheets = Math.max(0, settings.totalQuota - usedSheets);
   const [busyOrderId, setBusyOrderId] = useState<string>('');
+  const [acceptRemoteCamera, setAcceptRemoteCamera] = useState<boolean>(true);
+  const consumedWatchNamesRef = useRef<Set<string>>(new Set());
+  const remoteQueueChainRef = useRef<Promise<void>>(Promise.resolve());
 
   const allFrames = useMemo(() => getAllFrames(customFrames), [customFrames]);
 
@@ -333,7 +341,11 @@ export function StudioView({
       },
       onNewPhoto: (file) => {
         setWatchFiles((prev) => [file, ...prev.filter((item) => item.name !== file.name)]);
+        if (consumedWatchNamesRef.current.has(file.name)) {
+          return;
+        }
         if (settingsRef.current.watchAutoInsert) {
+          consumedWatchNamesRef.current.add(file.name);
           void fetchUrlAsDataUrl(file.url)
             .then((dataUrl) => {
               assignPhotoToSlot(activeSlotRef.current, dataUrl, `DSLR: ${file.name}`);
@@ -453,6 +465,77 @@ export function StudioView({
     setCountdownValue(null);
     setIsSequenceRunning(false);
   };
+
+  // Sync active Studio session status to /kamera iPhone screen
+  useEffect(() => {
+    const filledSlots = Array.from({ length: effectiveSlotCount }, (_, idx) => Boolean(slots[idx]));
+    const filledCount = filledSlots.filter(Boolean).length;
+    const timer = setTimeout(() => {
+      void publishStudioStatus({
+        frameId: selectedFrame.id,
+        frameNumber: selectedFrame.number,
+        frameName: selectedFrame.name,
+        frameCategory: selectedFrame.category,
+        frameOrientation: selectedFrame.orientation,
+        totalSlots: effectiveSlotCount,
+        filledCount,
+        activeSlotIndex,
+        filledSlots,
+        orderCode: activeOrder?.orderCode || '',
+        customerName: activeOrder?.customerName || '',
+        packageType,
+        acceptRemoteCamera,
+      }).catch(() => {});
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [
+    selectedFrame,
+    effectiveSlotCount,
+    slots,
+    activeSlotIndex,
+    activeOrder,
+    packageType,
+    acceptRemoteCamera,
+  ]);
+
+  // Process incoming photos pushed from iPhone /kamera or iOS Shortcuts in FIFO order
+  useEffect(() => {
+    if (!acceptRemoteCamera || incomingCameraPhotos.length === 0) return;
+
+    for (const file of incomingCameraPhotos) {
+      if (consumedWatchNamesRef.current.has(file.name)) {
+        onConsumeCameraPhoto(file.name);
+        continue;
+      }
+      consumedWatchNamesRef.current.add(file.name);
+      remoteQueueChainRef.current = remoteQueueChainRef.current.then(async () => {
+        try {
+          const dataUrl = await fetchUrlAsDataUrl(file.url);
+          const targetSlot = activeSlotRef.current;
+          assignPhotoToSlot(targetSlot, dataUrl, `${file.source || 'iPhone'}: ${file.name}`);
+          setWatchFiles((prev) => [file, ...prev.filter((item) => item.name !== file.name)]);
+          if (soundEnabled) {
+            playShutterClick();
+          }
+          onNotify(
+            'success',
+            `Foto dari ${file.source || 'HP Kamera'} masuk ke Slot ${targetSlot + 1}.`
+          );
+        } catch {
+          onNotify('error', `Gagal memuat foto dari HP Kamera: ${file.name}`);
+        } finally {
+          onConsumeCameraPhoto(file.name);
+        }
+      });
+    }
+  }, [
+    acceptRemoteCamera,
+    incomingCameraPhotos,
+    assignPhotoToSlot,
+    onConsumeCameraPhoto,
+    onNotify,
+    soundEnabled,
+  ]);
 
   // Handle manual upload files
   const handleUploadedFiles = async (fileList: FileList | null) => {
@@ -772,7 +855,21 @@ export function StudioView({
                   <QueueIcon width={16} height={16} />
                   <strong>Antrean Kasir Menunggu ({queuedOrders.length})</strong>
                 </span>
-                <span className="panel-subtitle">Klik Proses di Studio untuk memuat nama, paket, dan bingkai otomatis.</span>
+                <div className="queue-strip-actions">
+                  <button
+                    type="button"
+                    className={`studio-remote-toggle ${acceptRemoteCamera ? 'is-active' : ''}`}
+                    onClick={() => setAcceptRemoteCamera((v) => !v)}
+                    aria-pressed={acceptRemoteCamera}
+                  >
+                    <span
+                      className={`status-dot ${acceptRemoteCamera ? 'is-online' : 'is-offline'}`}
+                      aria-hidden="true"
+                    />
+                    <span>Terima Foto HP: {acceptRemoteCamera ? 'Aktif' : 'Jeda'}</span>
+                  </button>
+                  <span className="panel-subtitle">Klik Proses di Studio untuk memuat otomatis.</span>
+                </div>
               </div>
               <div className="queue-cards-row">
                 {queuedOrders.map((order, idx) => (
@@ -808,10 +905,25 @@ export function StudioView({
                 <QueueIcon width={16} height={16} />
                 <strong>Antrean Kasir:</strong> 0 menunggu
               </span>
-              <button type="button" className="queue-link-btn" onClick={onNavigateSettings}>
-                <SmartphoneIcon width={15} height={15} />
-                <span>Atur Akses HP Pelayan (/kasir)</span>
-              </button>
+              <div className="queue-strip-actions">
+                <button
+                  type="button"
+                  className={`studio-remote-toggle ${acceptRemoteCamera ? 'is-active' : ''}`}
+                  onClick={() => setAcceptRemoteCamera((v) => !v)}
+                  aria-pressed={acceptRemoteCamera}
+                  title="Terima foto otomatis dari iPhone /kamera atau iOS Shortcuts"
+                >
+                  <span
+                    className={`status-dot ${acceptRemoteCamera ? 'is-online' : 'is-offline'}`}
+                    aria-hidden="true"
+                  />
+                  <span>Terima Foto HP: {acceptRemoteCamera ? 'Aktif' : 'Jeda'}</span>
+                </button>
+                <button type="button" className="queue-link-btn" onClick={onNavigateSettings}>
+                  <SmartphoneIcon width={15} height={15} />
+                  <span>Atur HP Pelayan &amp; Kamera</span>
+                </button>
+              </div>
             </div>
           ) : null}
         </div>

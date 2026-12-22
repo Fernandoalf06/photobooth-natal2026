@@ -29,6 +29,7 @@ import { buildCatalogPrintHtml, type PrintJob } from '../utils/print';
 import { FrameCanvas } from './FrameCanvas';
 import {
   AlertIcon,
+  CameraIcon,
   CheckIcon,
   CopyIcon,
   FolderOpenIcon,
@@ -78,12 +79,17 @@ export function SettingsCatalogView({
   const [driveTestResult, setDriveTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [showAppsScriptCode, setShowAppsScriptCode] = useState<boolean>(false);
 
-  // Cashier (/kasir) LAN QR & QRIS state
+  // Cashier (/kasir) & Remote Camera (/kamera) LAN QR & QRIS state
   const kasirUrls = appState.networkInfo?.kasirUrls || [];
   const defaultKasirUrl = kasirUrls[0] || `http://127.0.0.1:${appState.networkInfo?.port || 3026}/kasir`;
   const [selectedKasirUrl, setSelectedKasirUrl] = useState<string>(defaultKasirUrl);
   const [kasirQrDataUrl, setKasirQrDataUrl] = useState<string>('');
+  const [kameraQrDataUrl, setKameraQrDataUrl] = useState<string>('');
+  const [showShortcutGuide, setShowShortcutGuide] = useState<boolean>(false);
   const [isUploadingQris, setIsUploadingQris] = useState<boolean>(false);
+
+  const selectedKameraUrl = selectedKasirUrl.replace(/\/kasir\/?$/, '/kamera');
+  const shortcutUploadUrl = selectedKasirUrl.replace(/\/kasir\/?$/, '/api/camera/upload');
 
   // Reset test data state
   const [resetClearOrders, setResetClearOrders] = useState<boolean>(true);
@@ -111,10 +117,21 @@ export function SettingsCatalogView({
       .catch(() => {
         if (!cancelled) setKasirQrDataUrl('');
       });
+    QRCode.toDataURL(selectedKameraUrl, {
+      width: 240,
+      margin: 2,
+      color: { dark: '#B92B27', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (!cancelled) setKameraQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setKameraQrDataUrl('');
+      });
     return () => {
       cancelled = true;
     };
-  }, [selectedKasirUrl]);
+  }, [selectedKasirUrl, selectedKameraUrl]);
 
   const appsScriptCode = useMemo(
     () => generateGoogleAppsScript(draft.googleDriveApiSecret, draft.googleDriveFolderId),
@@ -223,6 +240,24 @@ export function SettingsCatalogView({
       onNotify('success', 'Alamat halaman pelayan (/kasir) disalin.');
     } else {
       onNotify('info', 'Salin alamat /kasir langsung dari kotak tautan.');
+    }
+  };
+
+  const handleCopyKameraUrl = async () => {
+    const ok = await copyTextReliable(selectedKameraUrl);
+    if (ok) {
+      onNotify('success', 'Alamat kamera HP (/kamera) disalin.');
+    } else {
+      onNotify('info', 'Salin alamat /kamera langsung dari kotak tautan.');
+    }
+  };
+
+  const handleCopyShortcutUrl = async () => {
+    const ok = await copyTextReliable(shortcutUploadUrl);
+    if (ok) {
+      onNotify('success', 'URL API iOS Shortcuts disalin.');
+    } else {
+      onNotify('info', 'Salin URL API langsung dari kotak alamat.');
     }
   };
 
@@ -865,6 +900,88 @@ export function SettingsCatalogView({
                     />
                   )}
                 </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Remote Camera HP / iPhone 15 Pro Max (/kamera) */}
+          <div className="settings-block">
+            <h3>Kamera HP / iPhone 15 Pro Max (/kamera)</h3>
+            <div className="kasir-setup-grid">
+              <div className="kasir-qr-card">
+                {kameraQrDataUrl ? (
+                  <img
+                    src={kameraQrDataUrl}
+                    alt="QR Code alamat kamera HP /kamera"
+                    width={168}
+                    height={168}
+                  />
+                ) : (
+                  <div className="kasir-qr-placeholder">Membuat QR...</div>
+                )}
+                <span className="kasir-qr-caption">Scan dari iPhone operator kamera</span>
+              </div>
+
+              <div className="kasir-setup-controls">
+                <div className="field-group">
+                  <label htmlFor="kamera-lan-url">Alamat Web App Kamera HP (Wi-Fi / Hotspot Sama)</label>
+                  <input id="kamera-lan-url" type="text" readOnly value={selectedKameraUrl} />
+                </div>
+
+                <div className="drive-actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handleCopyKameraUrl()}
+                  >
+                    <CopyIcon />
+                    <span>Salin Link /kamera</span>
+                  </button>
+                  <a
+                    href={selectedKameraUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-secondary btn-sm"
+                  >
+                    <CameraIcon />
+                    <span>Buka /kamera</span>
+                  </a>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setShowShortcutGuide((v) => !v)}
+                    aria-expanded={showShortcutGuide}
+                  >
+                    <span>{showShortcutGuide ? 'Tutup Panduan Action Button' : 'Panduan iOS Shortcut (Action Button)'}</span>
+                  </button>
+                </div>
+
+                <p className="drive-setup-note">
+                  Buka di Safari iPhone 15 Pro Max untuk memakai kamera asli + Smart HDR tanpa kabel dan tanpa install aplikasi. Foto otomatis dikompres ke JPEG 2400 px agar meluncur masuk Studio laptop dalam hitungan detik.
+                </p>
+
+                {showShortcutGuide && (
+                  <div className="shortcut-guide-box">
+                    <strong>Setup Action Button iPhone 15 Pro Max (Opsional, 1x Pasang)</strong>
+                    <div className="path-input-row">
+                      <input type="text" readOnly value={shortcutUploadUrl} aria-label="URL API upload iOS Shortcuts" />
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => void handleCopyShortcutUrl()}
+                      >
+                        <CopyIcon />
+                        <span>Salin API</span>
+                      </button>
+                    </div>
+                    <ol className="shortcut-steps-list">
+                      <li>Buka aplikasi <strong>Shortcuts</strong> di iPhone, ketuk <strong>+</strong> untuk membuat Shortcut baru.</li>
+                      <li>Tambahkan aksi <strong>Take Photo</strong> (opsional matikan <em>Show Camera Preview</em> agar langsung terkirim).</li>
+                      <li>Tambahkan aksi <strong>Get Contents of URL</strong>, tempel URL API di atas, ubah <strong>Method</strong> ke <strong>POST</strong>, dan <strong>Request Body</strong> ke <strong>File</strong> lalu pilih variabel <strong>Photo</strong>.</li>
+                      <li>Simpan Shortcut, lalu buka <strong>Settings &gt; Action Button &gt; Shortcut</strong> dan pilih Shortcut tersebut.</li>
+                    </ol>
+                  </div>
+                )}
               </div>
             </div>
           </div>

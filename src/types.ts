@@ -12,6 +12,24 @@ export interface NetworkInfo {
   port: number;
   lanUrls: string[];
   kasirUrls: string[];
+  kameraUrls: string[];
+}
+
+export interface StudioLiveStatus {
+  updatedAt: string;
+  frameId: string;
+  frameNumber: number;
+  frameName: string;
+  frameCategory: FrameCategory;
+  frameOrientation: FrameOrientation;
+  totalSlots: number;
+  filledCount: number;
+  activeSlotIndex: number;
+  filledSlots: boolean[];
+  orderCode?: string;
+  customerName?: string;
+  packageType?: SessionPackageType;
+  acceptRemoteCamera: boolean;
 }
 
 export interface OrderRecord {
@@ -141,6 +159,7 @@ export interface WatchFile {
   size: number;
   mtimeMs: number;
   url: string;
+  source?: string;
 }
 
 export interface WatchStatus {

@@ -10,6 +10,7 @@ import type {
   PaymentMethod,
   QrReadyEvent,
   SessionPackageType,
+  StudioLiveStatus,
   SessionRecord,
   WatchFile,
   WatchStatus,
@@ -301,19 +302,56 @@ export function deleteOrder(orderId: string): Promise<AppState> {
   });
 }
 
+export function fetchStudioStatus(): Promise<{ studioStatus: StudioLiveStatus }> {
+  return requestJson<{ studioStatus: StudioLiveStatus }>('/api/studio/status');
+}
+
+export function publishStudioStatus(
+  status: Omit<StudioLiveStatus, 'updatedAt'>
+): Promise<{ studioStatus: StudioLiveStatus }> {
+  return requestJson<{ studioStatus: StudioLiveStatus }>('/api/studio/status', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(status),
+  });
+}
+
+export function uploadCameraPhoto(payload: {
+  dataUrl: string;
+  fileName?: string;
+  source?: string;
+}): Promise<{ ok: boolean; file: WatchFile; studioStatus: StudioLiveStatus }> {
+  return requestJson<{ ok: boolean; file: WatchFile; studioStatus: StudioLiveStatus }>(
+    '/api/camera/upload',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
 export function subscribeOrderEvents(handlers: {
-  onConnected?: (orders: OrderRecord[]) => void;
+  onConnected?: (orders: OrderRecord[], studioStatus?: StudioLiveStatus) => void;
   onOrdersUpdated: (orders: OrderRecord[]) => void;
   onStateUpdated?: () => void;
   onQrReady?: (payload: QrReadyEvent) => void;
+  onStudioStatus?: (status: StudioLiveStatus) => void;
+  onCameraPhoto?: (file: WatchFile) => void;
   onError?: () => void;
 }): () => void {
   const es = new EventSource('/api/orders/events');
   es.addEventListener('connected', (event) => {
     try {
-      const data = JSON.parse((event as MessageEvent).data) as { orders?: OrderRecord[] };
+      const data = JSON.parse((event as MessageEvent).data) as {
+        orders?: OrderRecord[];
+        studioStatus?: StudioLiveStatus;
+      };
       if (handlers.onConnected && Array.isArray(data.orders)) {
-        handlers.onConnected(data.orders);
+        handlers.onConnected(data.orders, data.studioStatus);
+      }
+      if (data.studioStatus) {
+        handlers.onStudioStatus?.(data.studioStatus);
       }
     } catch {
       // Ignore malformed SSE payload
@@ -337,6 +375,26 @@ export function subscribeOrderEvents(handlers: {
       const data = JSON.parse((event as MessageEvent).data) as QrReadyEvent;
       if (data && data.driveFolderUrl) {
         handlers.onQrReady?.(data);
+      }
+    } catch {
+      // Ignore malformed SSE payload
+    }
+  });
+  es.addEventListener('studio-status', (event) => {
+    try {
+      const data = JSON.parse((event as MessageEvent).data) as StudioLiveStatus;
+      if (data && typeof data.totalSlots === 'number') {
+        handlers.onStudioStatus?.(data);
+      }
+    } catch {
+      // Ignore malformed SSE payload
+    }
+  });
+  es.addEventListener('camera-photo', (event) => {
+    try {
+      const data = JSON.parse((event as MessageEvent).data) as WatchFile;
+      if (data && data.name && data.url) {
+        handlers.onCameraPhoto?.(data);
       }
     } catch {
       // Ignore malformed SSE payload

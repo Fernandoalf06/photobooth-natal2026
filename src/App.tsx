@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AppState, AppTab, LoadedLogos, OrderRecord } from './types';
+import type { AppState, AppTab, LoadedLogos, OrderRecord, WatchFile } from './types';
 import { fetchAppState, recordReprint, subscribeOrderEvents } from './utils/api';
 import { type PrintJob } from './utils/print';
 import { playOrderChime } from './utils/sound';
@@ -11,6 +11,7 @@ import { SettingsCatalogView } from './components/SettingsCatalogView';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { QrSoftfileModal } from './components/QrSoftfileModal';
 import { KasirApp } from './components/KasirApp';
+import { KameraApp } from './components/KameraApp';
 import { AlertIcon, CheckIcon, RetakeIcon } from './components/Icons';
 
 interface ToastState {
@@ -19,11 +20,13 @@ interface ToastState {
 }
 
 export default function App() {
-  const isKasirRoute =
-    typeof window !== 'undefined' && window.location.pathname.startsWith('/kasir');
+  const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
 
-  if (isKasirRoute) {
+  if (pathname.startsWith('/kasir')) {
     return <KasirApp />;
+  }
+  if (pathname.startsWith('/kamera')) {
+    return <KameraApp />;
   }
 
   return <OperatorApp />;
@@ -39,6 +42,7 @@ function OperatorApp() {
   const [activePrintJob, setActivePrintJob] = useState<PrintJob | null>(null);
   const [activeQrSessionId, setActiveQrSessionId] = useState<string>('');
   const [activeOrderId, setActiveOrderId] = useState<string>('');
+  const [incomingCameraPhotos, setIncomingCameraPhotos] = useState<WatchFile[]>([]);
   const knownQueuedIdsRef = useRef<Set<string> | null>(null);
 
   const loadInitialState = useCallback(async () => {
@@ -121,9 +125,18 @@ function OperatorApp() {
       onStateUpdated: () => {
         void fetchAppState().then(setAppState).catch(() => {});
       },
+      onCameraPhoto: (file) => {
+        setIncomingCameraPhotos((prev) =>
+          prev.some((item) => item.name === file.name) ? prev : [...prev, file]
+        );
+      },
     });
     return () => unsubscribe();
   }, [notify]);
+
+  const handleConsumeCameraPhoto = useCallback((fileName: string) => {
+    setIncomingCameraPhotos((prev) => prev.filter((item) => item.name !== fileName));
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -196,6 +209,8 @@ function OperatorApp() {
             logos={logos}
             activeOrderId={activeOrderId}
             onActiveOrderChange={setActiveOrderId}
+            incomingCameraPhotos={incomingCameraPhotos}
+            onConsumeCameraPhoto={handleConsumeCameraPhoto}
             onStateUpdated={setAppState}
             onNotify={notify}
             onOpenPrintPreview={setActivePrintJob}
