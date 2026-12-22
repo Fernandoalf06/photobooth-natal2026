@@ -11,6 +11,7 @@ import { getAllFrames } from '../frames/definitions';
 import { detectTransparentSlots } from '../frames/holeDetector';
 import { loadImage, renderHighResExport } from '../frames/renderer';
 import { generateGoogleAppsScript } from '../utils/appsScriptTemplate';
+import { copyTextReliable } from '../utils/clipboard';
 import {
   createCustomFrame,
   deleteCustomFrame,
@@ -69,6 +70,12 @@ export function SettingsCatalogView({
   // Google Drive testing state
   const [isTestingDrive, setIsTestingDrive] = useState<boolean>(false);
   const [driveTestResult, setDriveTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [showAppsScriptCode, setShowAppsScriptCode] = useState<boolean>(false);
+
+  const appsScriptCode = useMemo(
+    () => generateGoogleAppsScript(draft.googleDriveApiSecret, draft.googleDriveFolderId),
+    [draft.googleDriveApiSecret, draft.googleDriveFolderId]
+  );
 
   // Custom Frame Importer state
   const [customName, setCustomName] = useState<string>('');
@@ -141,13 +148,29 @@ export function SettingsCatalogView({
   };
 
   const handleCopyAppsScript = async () => {
-    const code = generateGoogleAppsScript(draft.googleDriveApiSecret, draft.googleDriveFolderId);
-    try {
-      await navigator.clipboard.writeText(code);
+    const ok = await copyTextReliable(appsScriptCode);
+    if (ok) {
       onNotify('success', 'Kode Google Apps Script (Code.gs) berhasil disalin ke clipboard.');
-    } catch {
-      onNotify('error', 'Gagal menyalin otomatis ke clipboard.');
+    } else {
+      setShowAppsScriptCode(true);
+      onNotify(
+        'info',
+        'Clipboard otomatis dibatasi. Pilih dan salin kode dari kotak di bawah atau klik Unduh Code.gs.'
+      );
     }
+  };
+
+  const handleDownloadAppsScript = () => {
+    const blob = new Blob([appsScriptCode], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'Code.gs';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    onNotify('success', 'File Code.gs berhasil diunduh.');
   };
 
   const handleTestDrive = async () => {
@@ -467,6 +490,21 @@ export function SettingsCatalogView({
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
+                onClick={() => setShowAppsScriptCode((prev) => !prev)}
+                aria-expanded={showAppsScriptCode}
+              >
+                <span>{showAppsScriptCode ? 'Tutup Kode' : 'Lihat Kode'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleDownloadAppsScript}
+              >
+                <span>Unduh Code.gs</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
                 disabled={isTestingDrive || !draft.googleDriveScriptUrl}
                 onClick={() => void handleTestDrive()}
               >
@@ -478,6 +516,23 @@ export function SettingsCatalogView({
             <p className="drive-setup-note">
               Setup 2 menit: klik <strong>Salin Script Google Drive</strong>, buka <code>script.google.com</code>, buat project baru, tempel kode &amp; Save, lalu klik <strong>Deploy &gt; New deployment &gt; Web app</strong> (Execute as: <em>Me</em>, Access: <em>Anyone</em>). Tempel URL Web App yang keluar ke kolom di atas dan klik <strong>Simpan Pengaturan</strong>.
             </p>
+
+            {showAppsScriptCode && (
+              <div className="drive-script-box">
+                <div className="drive-script-header">
+                  <strong>Kode Google Apps Script (Code.gs)</strong>
+                  <span>Klik kotak kode untuk memilih seluruh isi, lalu tekan Ctrl+C.</span>
+                </div>
+                <textarea
+                  className="drive-script-textarea"
+                  readOnly
+                  value={appsScriptCode}
+                  onFocus={(e) => e.currentTarget.select()}
+                  rows={12}
+                  aria-label="Kode Google Apps Script Code.gs"
+                />
+              </div>
+            )}
 
             {driveTestResult && (
               <div className={`inline-alert ${driveTestResult.ok ? 'is-success' : 'is-error'}`} role="status">

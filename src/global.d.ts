@@ -22,6 +22,7 @@ export interface ElectronPrintPayload {
 
 export interface ElectronBridge {
   isElectron: boolean;
+  copyText: (text: string) => Promise<boolean>;
   pickWatchFolder: () => Promise<string | null>;
   getPrinters: () => Promise<{ printers: PrinterInfo[]; error?: string }>;
   printHtml: (payload: ElectronPrintPayload) => Promise<PrintResult>;

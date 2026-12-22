@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import type { AppSettings, AppState, SessionRecord } from '../types';
 import { setSessionManualDriveLink, uploadSessionToDrive } from '../utils/api';
+import { copyTextReliable } from '../utils/clipboard';
 import { AlertIcon, CheckIcon, CopyIcon, QrIcon, RetakeIcon, UploadIcon } from './Icons';
 
 interface QrSoftfileModalProps {
@@ -114,10 +115,10 @@ export function QrSoftfileModal({
 
   const handleCopyLink = async () => {
     if (!driveUrl) return;
-    try {
-      await navigator.clipboard.writeText(driveUrl);
+    const ok = await copyTextReliable(driveUrl);
+    if (ok) {
       onNotify('success', 'Link download Google Drive disalin.');
-    } catch {
+    } else {
       onNotify('info', 'Gagal menyalin otomatis. Salin link langsung dari kotak alamat.');
     }
   };

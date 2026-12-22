@@ -2,7 +2,7 @@ const path = require('node:path');
 const os = require('node:os');
 const fsp = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell } = require('electron');
 
 const PRINT_CACHE_DIR = path.join(os.tmpdir(), 'photobooth-natal2026-print');
 
@@ -35,10 +35,11 @@ async function createAppWindow() {
   const appDir = app.getAppPath();
   const storageDir = resolveStorageDir();
 
-  // Auto-grant camera permissions for our local workstation server
+  // Auto-grant camera and clipboard permissions for our local workstation server
+  const allowedLocalPermissions = new Set(['media', 'clipboard-sanitized-write', 'clipboard-read']);
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
     const reqUrl = details?.requestingUrl || '';
-    if (permission === 'media' && reqUrl.startsWith('http://127.0.0.1')) {
+    if (allowedLocalPermissions.has(permission) && (!reqUrl || reqUrl.startsWith('http://127.0.0.1'))) {
       callback(true);
       return;
     }
@@ -46,7 +47,10 @@ async function createAppWindow() {
   });
 
   session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
-    if (permission === 'media' && (!requestingOrigin || requestingOrigin.startsWith('http://127.0.0.1'))) {
+    if (
+      allowedLocalPermissions.has(permission) &&
+      (!requestingOrigin || requestingOrigin.startsWith('http://127.0.0.1'))
+    ) {
       return true;
     }
     return false;
@@ -78,6 +82,13 @@ async function createAppWindow() {
   });
 
   mainWindow.removeMenu();
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url) && !url.startsWith('http://127.0.0.1')) {
+      void shell.openExternal(url);
+      return { action: 'deny' };
+    }
+    return { action: 'allow' };
+  });
   await mainWindow.loadURL(serverHandle.url);
   mainWindow.maximize();
 
@@ -85,6 +96,11 @@ async function createAppWindow() {
     mainWindow = null;
   });
 }
+
+ipcMain.handle('clipboard:write', (_event, text) => {
+  clipboard.writeText(String(text ?? ''));
+  return true;
+});
 
 ipcMain.handle('dialog:pick-folder', async () => {
   const result = await dialog.showOpenDialog(mainWindow || undefined, {
