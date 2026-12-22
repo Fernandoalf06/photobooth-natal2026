@@ -7,10 +7,11 @@ import type {
   PhotoSlot,
   PhotoSourceMode,
   PhotoTransform,
+  SessionPackageType,
   StripSlotMode,
   WatchFile,
 } from '../types';
-import { FRAME_DEFINITIONS, getEffectiveSlotCount } from '../frames/definitions';
+import { getAllFrames, getEffectiveSlotCount } from '../frames/definitions';
 import { DEFAULT_PHOTO_TRANSFORM, renderHighResExport } from '../frames/renderer';
 import {
   fetchWatchStatus,
@@ -31,6 +32,7 @@ import {
   FolderOpenIcon,
   FolderWatchIcon,
   PrinterIcon,
+  QrIcon,
   RetakeIcon,
   SaveDiskIcon,
   ScissorsIcon,
@@ -45,6 +47,11 @@ interface StudioViewProps {
   onStateUpdated: (next: AppState) => void;
   onNotify: (kind: 'success' | 'error' | 'info', message: string) => void;
   onOpenPrintPreview: (job: PrintJob) => void;
+  onOpenQrModal: (sessionId: string) => void;
+}
+
+function formatRupiahShort(amount: number): string {
+  return `Rp${(amount || 0).toLocaleString('id-ID')}`;
 }
 
 type FrameFilter = 'all' | 'single' | 'strip';
@@ -71,18 +78,22 @@ export function StudioView({
   onStateUpdated,
   onNotify,
   onOpenPrintPreview,
+  onOpenQrModal,
 }: StudioViewProps) {
-  const { settings, usedSheets } = appState;
+  const { settings, usedSheets, customFrames } = appState;
   const remainingSheets = Math.max(0, settings.totalQuota - usedSheets);
 
-  const [selectedFrameId, setSelectedFrameId] = useState<string>(FRAME_DEFINITIONS[0].id);
+  const allFrames = useMemo(() => getAllFrames(customFrames), [customFrames]);
+
+  const [selectedFrameId, setSelectedFrameId] = useState<string>(allFrames[0].id);
   const [frameFilter, setFrameFilter] = useState<FrameFilter>('all');
   const [sourceMode, setSourceMode] = useState<PhotoSourceMode>('camera');
   const [stripMode, setStripMode] = useState<StripSlotMode>('independent');
+  const [packageType, setPackageType] = useState<SessionPackageType>('print_only');
 
   const selectedFrame: FrameDefinition = useMemo(
-    () => FRAME_DEFINITIONS.find((f) => f.id === selectedFrameId) || FRAME_DEFINITIONS[0],
-    [selectedFrameId]
+    () => allFrames.find((f) => f.id === selectedFrameId) || allFrames[0],
+    [allFrames, selectedFrameId]
   );
 
   const effectiveSlotCount = useMemo(
@@ -91,7 +102,7 @@ export function StudioView({
   );
 
   const [slots, setSlots] = useState<Array<PhotoSlot | null>>(() =>
-    Array.from({ length: FRAME_DEFINITIONS[0].slotCount }, () => null)
+    Array.from({ length: allFrames[0].slotCount }, () => null)
   );
   const [activeSlotIndex, setActiveSlotIndex] = useState<number>(0);
 
@@ -123,6 +134,7 @@ export function StudioView({
   // Save / Print state
   const [isProcessingOutput, setIsProcessingOutput] = useState<boolean>(false);
   const [lastSavedSessionTag, setLastSavedSessionTag] = useState<string>('');
+  const [lastSavedSessionId, setLastSavedSessionId] = useState<string>('');
 
   const sequenceAbortRef = useRef<boolean>(false);
   const slotsRef = useRef(slots);
@@ -529,6 +541,7 @@ export function StudioView({
         sourceMode,
         countAsPrint: false,
         sheetsUsed: 0,
+        packageType,
       });
 
       let latestState = result.state;
@@ -543,6 +556,7 @@ export function StudioView({
       onStateUpdated(latestState);
       const tag = `Sesi #${result.session.sessionNumber}`;
       setLastSavedSessionTag(tag);
+      setLastSavedSessionId(result.session.id);
 
       if (withPrint) {
         onOpenPrintPreview({
@@ -556,6 +570,8 @@ export function StudioView({
           sessionId: result.session.id,
           isStrip: selectedFrame.category === 'strip',
         });
+      } else if (packageType === 'print_softfile') {
+        onOpenQrModal(result.session.id);
       } else {
         onNotify('success', `${tag} disimpan sebagai softcopy 300 DPI tanpa mengurangi kuota cetak.`);
       }
@@ -576,7 +592,7 @@ export function StudioView({
       }
 
       if (event.key >= '0' && event.key <= '9') {
-        const matched = FRAME_DEFINITIONS.find((f) => f.shortcutKey === event.key);
+        const matched = allFrames.find((f) => f.shortcutKey === event.key);
         if (matched) {
           event.preventDefault();
           setSelectedFrameId(matched.id);
@@ -594,12 +610,20 @@ export function StudioView({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sourceMode, isSequenceRunning, countdownValue, handleCaptureSingle]);
+  }, [allFrames, sourceMode, isSequenceRunning, countdownValue, handleCaptureSingle]);
 
   const filteredFrames = useMemo(() => {
-    if (frameFilter === 'all') return FRAME_DEFINITIONS;
-    return FRAME_DEFINITIONS.filter((f) => f.category === frameFilter);
-  }, [frameFilter]);
+    if (frameFilter === 'all') return allFrames;
+    return allFrames.filter((f) => f.category === frameFilter);
+  }, [allFrames, frameFilter]);
+  const singleFrameCount = useMemo(
+    () => allFrames.filter((f) => f.category === 'single').length,
+    [allFrames]
+  );
+  const stripFrameCount = useMemo(
+    () => allFrames.filter((f) => f.category === 'strip').length,
+    [allFrames]
+  );
 
   const emptyDemoSlots = useMemo(() => [] as Array<PhotoSlot | null>, []);
 
@@ -1136,6 +1160,17 @@ export function StudioView({
               <div className="inline-alert is-success" role="status">
                 <CheckIcon />
                 <span>{lastSavedSessionTag} tersimpan ke folder output/framed dan output/raw.</span>
+                {lastSavedSessionId && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ marginLeft: 'auto' }}
+                    onClick={() => onOpenQrModal(lastSavedSessionId)}
+                  >
+                    <QrIcon />
+                    <span>QR Softfile</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1181,6 +1216,24 @@ export function StudioView({
           </div>
 
           <div className="action-bar-group">
+            <div className="package-toggle" role="group" aria-label="Pilih paket foto">
+              <button
+                type="button"
+                className={`chip-btn ${packageType === 'print_only' ? 'is-active' : ''}`}
+                onClick={() => setPackageType('print_only')}
+                aria-pressed={packageType === 'print_only'}
+              >
+                Cetak Saja ({formatRupiahShort(settings.pricePrintOnly)})
+              </button>
+              <button
+                type="button"
+                className={`chip-btn ${packageType === 'print_softfile' ? 'is-active' : ''}`}
+                onClick={() => setPackageType('print_softfile')}
+                aria-pressed={packageType === 'print_softfile'}
+              >
+                + Softfile QR ({formatRupiahShort(settings.priceWithSoftfile)})
+              </button>
+            </div>
             <button
               type="button"
               className="btn btn-secondary"
@@ -1202,6 +1255,8 @@ export function StudioView({
                   ? 'Memproses 300 DPI...'
                   : remainingSheets <= 0
                   ? 'Kuota Kertas Habis'
+                  : packageType === 'print_softfile'
+                  ? 'Cetak 4R + Buat QR'
                   : 'Cetak 4R & Simpan'}
               </span>
             </button>
@@ -1209,12 +1264,14 @@ export function StudioView({
         </div>
       </section>
 
-      {/* Right Rail: 10 Christmas Frames Gallery (#1 - #10) */}
-      <aside className="frame-rail" aria-label="Pilihan 10 bingkai Natal">
+      {/* Right Rail: Built-in + Custom Frames Gallery */}
+      <aside className="frame-rail" aria-label="Pilihan bingkai Natal">
         <div className="frame-rail-header">
           <div>
-            <h2>Pilih Bingkai (1 s/d 10)</h2>
-            <p className="panel-subtitle">Tekan tombol angka 1 sampai 0 di keyboard</p>
+            <h2>Pilih Bingkai ({allFrames.length})</h2>
+            <p className="panel-subtitle">
+              Tekan tombol 1 sampai 0 untuk bingkai bawaan{customFrames.length > 0 ? ', scroll untuk custom' : ''}
+            </p>
           </div>
         </div>
 
@@ -1226,7 +1283,7 @@ export function StudioView({
             className={`filter-pill ${frameFilter === 'all' ? 'is-active' : ''}`}
             onClick={() => setFrameFilter('all')}
           >
-            Semua (10)
+            Semua ({allFrames.length})
           </button>
           <button
             type="button"
@@ -1235,7 +1292,7 @@ export function StudioView({
             className={`filter-pill ${frameFilter === 'single' ? 'is-active' : ''}`}
             onClick={() => setFrameFilter('single')}
           >
-            1 Foto Besar (5)
+            1 Foto Besar ({singleFrameCount})
           </button>
           <button
             type="button"
@@ -1244,7 +1301,7 @@ export function StudioView({
             className={`filter-pill ${frameFilter === 'strip' ? 'is-active' : ''}`}
             onClick={() => setFrameFilter('strip')}
           >
-            Potong Tengah (5)
+            Potong Tengah ({stripFrameCount})
           </button>
         </div>
 

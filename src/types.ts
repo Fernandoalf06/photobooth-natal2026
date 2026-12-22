@@ -3,6 +3,16 @@ export type FrameOrientation = 'landscape' | 'portrait';
 export type StripSlotMode = 'independent' | 'duplicate';
 export type PhotoSourceMode = 'camera' | 'watch' | 'upload';
 export type AppTab = 'studio' | 'history' | 'settings';
+export type SessionPackageType = 'print_only' | 'print_softfile';
+export type DriveSyncStatus = 'none' | 'pending' | 'uploaded' | 'error';
+
+export interface CustomSlotRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  radius?: number;
+}
 
 export interface AppSettings {
   churchName: string;
@@ -18,6 +28,11 @@ export interface AppSettings {
   showCutGuide: boolean;
   watchFolderPath: string;
   watchAutoInsert: boolean;
+  pricePrintOnly: number;
+  priceWithSoftfile: number;
+  googleDriveScriptUrl: string;
+  googleDriveFolderId: string;
+  googleDriveApiSecret: string;
 }
 
 export interface SessionRecord {
@@ -34,6 +49,11 @@ export interface SessionRecord {
   rawUrls: string[];
   printCount: number;
   printedAt: string[];
+  packageType: SessionPackageType;
+  price: number;
+  driveFolderUrl?: string;
+  driveStatus: DriveSyncStatus;
+  driveError?: string;
 }
 
 export interface QuotaAdjustment {
@@ -50,6 +70,7 @@ export interface ServerPaths {
   framedDir: string;
   rawDir: string;
   watchFolderPath: string;
+  customFramesDir?: string;
 }
 
 export interface AppState {
@@ -57,6 +78,7 @@ export interface AppState {
   usedSheets: number;
   sessions: SessionRecord[];
   adjustments: QuotaAdjustment[];
+  customFrames: FrameDefinition[];
   paths: ServerPaths;
 }
 
@@ -88,7 +110,7 @@ export interface PhotoSlot {
 
 export interface FrameDefinition {
   id: string;
-  number: number; // 1..10 (keyboard shortcut 1..9, 0 for 10)
+  number: number; // 1..10 built-in, 11+ custom
   shortcutKey: string;
   name: string;
   category: FrameCategory;
@@ -99,6 +121,9 @@ export interface FrameDefinition {
   description: string;
   layoutBadge: string;
   palettePreview: [string, string, string];
+  isCustom?: boolean;
+  overlayUrl?: string;
+  customSlots?: CustomSlotRect[];
 }
 
 export interface LoadedLogos {

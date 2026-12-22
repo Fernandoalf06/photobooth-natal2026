@@ -1,4 +1,5 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -186,6 +187,7 @@ export async function startServer(options = {}) {
 
   const DATA_DIR = path.join(storageDir, 'data');
   const CUSTOM_LOGOS_DIR = path.join(DATA_DIR, 'logos');
+  const CUSTOM_FRAMES_DIR = path.join(DATA_DIR, 'frames');
   const OUTPUT_DIR = path.join(storageDir, 'output');
   const FRAMED_DIR = path.join(OUTPUT_DIR, 'framed');
   const RAW_DIR = path.join(OUTPUT_DIR, 'raw');
@@ -209,6 +211,11 @@ export async function startServer(options = {}) {
     showCutGuide: true,
     watchFolderPath: DEFAULT_WATCH_DIR,
     watchAutoInsert: true,
+    pricePrintOnly: 15000,
+    priceWithSoftfile: 20000,
+    googleDriveScriptUrl: '',
+    googleDriveFolderId: '',
+    googleDriveApiSecret: crypto.randomBytes(8).toString('hex'),
   };
 
   function createInitialState() {
@@ -217,6 +224,7 @@ export async function startServer(options = {}) {
       usedSheets: 0,
       sessions: [],
       adjustments: [],
+      customFrames: [],
     };
   }
 
@@ -235,11 +243,28 @@ export async function startServer(options = {}) {
       const raw = await fsp.readFile(STATE_FILE, 'utf8');
       const parsed = JSON.parse(raw);
       const initial = createInitialState();
+      const mergedSettings = { ...initial.settings, ...(parsed.settings || {}) };
+      if (!mergedSettings.googleDriveApiSecret) {
+        mergedSettings.googleDriveApiSecret = crypto.randomBytes(8).toString('hex');
+      }
+      const sessions = Array.isArray(parsed.sessions)
+        ? parsed.sessions.map((s) => ({
+            ...s,
+            packageType: s.packageType === 'print_softfile' ? 'print_softfile' : 'print_only',
+            price: typeof s.price === 'number'
+              ? s.price
+              : s.packageType === 'print_softfile'
+              ? mergedSettings.priceWithSoftfile
+              : mergedSettings.pricePrintOnly,
+            driveStatus: s.driveStatus || (s.driveFolderUrl ? 'uploaded' : s.packageType === 'print_softfile' ? 'pending' : 'none'),
+          }))
+        : [];
       return {
-        settings: { ...initial.settings, ...(parsed.settings || {}) },
+        settings: mergedSettings,
         usedSheets: typeof parsed.usedSheets === 'number' && parsed.usedSheets >= 0 ? parsed.usedSheets : 0,
-        sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+        sessions,
         adjustments: Array.isArray(parsed.adjustments) ? parsed.adjustments : [],
+        customFrames: Array.isArray(parsed.customFrames) ? parsed.customFrames : [],
       };
     } catch {
       const initial = createInitialState();
@@ -251,6 +276,7 @@ export async function startServer(options = {}) {
   await Promise.all([
     fsp.mkdir(DATA_DIR, { recursive: true }),
     fsp.mkdir(CUSTOM_LOGOS_DIR, { recursive: true }),
+    fsp.mkdir(CUSTOM_FRAMES_DIR, { recursive: true }),
     fsp.mkdir(FRAMED_DIR, { recursive: true }),
     fsp.mkdir(RAW_DIR, { recursive: true }),
     fsp.mkdir(DEFAULT_WATCH_DIR, { recursive: true }),
@@ -364,8 +390,33 @@ export async function startServer(options = {}) {
         framedDir: FRAMED_DIR,
         rawDir: RAW_DIR,
         watchFolderPath: path.resolve(state.settings.watchFolderPath || DEFAULT_WATCH_DIR),
+        customFramesDir: CUSTOM_FRAMES_DIR,
       },
     };
+  }
+
+  async function callAppsScript(scriptUrl, payload) {
+    const cleanUrl = String(scriptUrl || '').trim();
+    if (!cleanUrl || !/^https:\/\/script\.google\.com\//i.test(cleanUrl)) {
+      throw new Error('URL Google Apps Script belum valid (harus diawali https://script.google.com/).');
+    }
+    const resp = await fetch(cleanUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+    });
+    const text = await resp.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('Respon Apps Script bukan JSON. Pastikan akses Web App disetel ke "Anyone".');
+    }
+    if (!resp.ok || parsed.ok === false) {
+      throw new Error(parsed.error || `Gagal menghubungi Google Apps Script (${resp.status}).`);
+    }
+    return parsed;
   }
 
   async function handleApi(req, res, reqUrl) {
@@ -398,6 +449,21 @@ export async function startServer(options = {}) {
           ? { watchFolderPath: path.resolve(body.watchFolderPath.trim()) }
           : {}),
         ...(typeof body.watchAutoInsert === 'boolean' ? { watchAutoInsert: body.watchAutoInsert } : {}),
+        ...(typeof body.pricePrintOnly === 'number' && Number.isFinite(body.pricePrintOnly)
+          ? { pricePrintOnly: Math.max(0, Math.round(body.pricePrintOnly)) }
+          : {}),
+        ...(typeof body.priceWithSoftfile === 'number' && Number.isFinite(body.priceWithSoftfile)
+          ? { priceWithSoftfile: Math.max(0, Math.round(body.priceWithSoftfile)) }
+          : {}),
+        ...(typeof body.googleDriveScriptUrl === 'string'
+          ? { googleDriveScriptUrl: body.googleDriveScriptUrl.trim().slice(0, 400) }
+          : {}),
+        ...(typeof body.googleDriveFolderId === 'string'
+          ? { googleDriveFolderId: body.googleDriveFolderId.trim().slice(0, 120) }
+          : {}),
+        ...(typeof body.googleDriveApiSecret === 'string' && body.googleDriveApiSecret.trim()
+          ? { googleDriveApiSecret: body.googleDriveApiSecret.trim().slice(0, 100) }
+          : {}),
       };
 
       const nextState = { ...state, settings: nextSettings };
@@ -479,6 +545,10 @@ export async function startServer(options = {}) {
 
       const countAsPrint = Boolean(body.countAsPrint);
       const sheetsUsed = countAsPrint ? Math.max(1, Number(body.sheetsUsed || 1)) : 0;
+      const packageType = body.packageType === 'print_softfile' ? 'print_softfile' : 'print_only';
+      const price = packageType === 'print_softfile'
+        ? state.settings.priceWithSoftfile
+        : state.settings.pricePrintOnly;
 
       const record = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -494,6 +564,9 @@ export async function startServer(options = {}) {
         rawUrls,
         printCount: countAsPrint ? sheetsUsed : 0,
         printedAt: countAsPrint ? [now.toISOString()] : [],
+        packageType,
+        price,
+        driveStatus: packageType === 'print_softfile' ? 'pending' : 'none',
       };
 
       const nextState = {
@@ -576,6 +649,269 @@ export async function startServer(options = {}) {
         usedSheets: state.usedSheets + copies,
         sessions: updatedSessions,
       };
+      await writeState(nextState);
+      return sendJson(res, 200, buildStateResponse(nextState));
+    }
+
+    if (req.method === 'POST' && pathname === '/api/drive/test') {
+      const body = await parseJsonBody(req);
+      const state = await readState();
+      const scriptUrl = String(body.scriptUrl ?? state.settings.googleDriveScriptUrl ?? '').trim();
+      const parentFolderId = String(body.parentFolderId ?? state.settings.googleDriveFolderId ?? '').trim();
+      const secret = String(body.secret ?? state.settings.googleDriveApiSecret ?? '').trim();
+      try {
+        const resData = await callAppsScript(scriptUrl, {
+          action: 'ping',
+          secret,
+          parentFolderId,
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          folderId: resData.folderId || '',
+          folderName: resData.folderName || 'Google Drive',
+        });
+      } catch (err) {
+        return sendJson(res, 502, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Gagal terhubung ke Google Drive.',
+        });
+      }
+    }
+
+    if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/drive-upload$/.test(pathname)) {
+      const id = decodeURIComponent(pathname.split('/')[3]);
+      const state = await readState();
+      const index = state.sessions.findIndex((s) => s.id === id);
+      if (index === -1) {
+        return sendError(res, 404, 'Sesi tidak ditemukan.');
+      }
+
+      const target = state.sessions[index];
+      const scriptUrl = state.settings.googleDriveScriptUrl;
+      const secret = state.settings.googleDriveApiSecret;
+      const parentFolderId = state.settings.googleDriveFolderId;
+
+      if (!scriptUrl) {
+        return sendError(
+          res,
+          400,
+          'URL Google Apps Script belum diisi. Atur di tab Pengaturan & Katalog, atau tempel link folder Google Drive secara manual.'
+        );
+      }
+
+      const sessionTag = `Sesi-${String(target.sessionNumber).padStart(3, '0')}`;
+      try {
+        const folderRes = await callAppsScript(scriptUrl, {
+          action: 'create-folder',
+          secret,
+          parentFolderId,
+          folderName: `Natal2026_${sessionTag}_${target.id.slice(-4)}`,
+        });
+        const driveFolderId = folderRes.folderId;
+        const driveFolderUrl = folderRes.folderUrl;
+        if (!driveFolderId || !driveFolderUrl) {
+          throw new Error('Apps Script tidak mengembalikan folderUrl.');
+        }
+
+        // Upload 300 DPI framed output
+        const framedPath = path.join(FRAMED_DIR, path.basename(target.framedFileName));
+        if (fs.existsSync(framedPath)) {
+          const framedBuf = await fsp.readFile(framedPath);
+          await callAppsScript(scriptUrl, {
+            action: 'upload-file',
+            secret,
+            folderId: driveFolderId,
+            fileName: `HASIL_${path.basename(target.framedFileName)}`,
+            mimeType: getMimeType(framedPath),
+            base64: framedBuf.toString('base64'),
+          });
+        }
+
+        // Upload each raw slot photo
+        const rawDir = path.join(RAW_DIR, sessionTag);
+        if (fs.existsSync(rawDir)) {
+          const rawFiles = (await fsp.readdir(rawDir)).sort();
+          for (const fname of rawFiles) {
+            const fullPath = path.join(rawDir, fname);
+            const stat = await fsp.stat(fullPath).catch(() => null);
+            if (!stat || !stat.isFile()) continue;
+            const buf = await fsp.readFile(fullPath);
+            await callAppsScript(scriptUrl, {
+              action: 'upload-file',
+              secret,
+              folderId: driveFolderId,
+              fileName: `ASLI_${fname}`,
+              mimeType: getMimeType(fullPath),
+              base64: buf.toString('base64'),
+            });
+          }
+        }
+
+        const latest = await readState();
+        const latestIdx = latest.sessions.findIndex((s) => s.id === id);
+        if (latestIdx === -1) {
+          return sendError(res, 404, 'Sesi tidak ditemukan setelah upload.');
+        }
+        const updatedSessions = [...latest.sessions];
+        updatedSessions[latestIdx] = {
+          ...updatedSessions[latestIdx],
+          packageType: 'print_softfile',
+          price: latest.settings.priceWithSoftfile,
+          driveFolderUrl,
+          driveStatus: 'uploaded',
+          driveError: '',
+        };
+        const nextState = { ...latest, sessions: updatedSessions };
+        await writeState(nextState);
+        return sendJson(res, 200, {
+          session: updatedSessions[latestIdx],
+          state: buildStateResponse(nextState),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal upload ke Google Drive.';
+        const latest = await readState();
+        const latestIdx = latest.sessions.findIndex((s) => s.id === id);
+        if (latestIdx !== -1) {
+          const updatedSessions = [...latest.sessions];
+          updatedSessions[latestIdx] = {
+            ...updatedSessions[latestIdx],
+            packageType: 'print_softfile',
+            price: latest.settings.priceWithSoftfile,
+            driveStatus: 'error',
+            driveError: message,
+          };
+          await writeState({ ...latest, sessions: updatedSessions });
+        }
+        return sendError(res, 502, message);
+      }
+    }
+
+    if (req.method === 'PATCH' && /^\/api\/sessions\/[^/]+\/drive-link$/.test(pathname)) {
+      const id = decodeURIComponent(pathname.split('/')[3]);
+      const body = await parseJsonBody(req);
+      const driveFolderUrl = String(body.driveFolderUrl || '').trim();
+      if (!/^https?:\/\//i.test(driveFolderUrl)) {
+        return sendError(res, 400, 'Link Google Drive harus diawali https://');
+      }
+      const state = await readState();
+      const index = state.sessions.findIndex((s) => s.id === id);
+      if (index === -1) {
+        return sendError(res, 404, 'Sesi tidak ditemukan.');
+      }
+      const updatedSessions = [...state.sessions];
+      const target = updatedSessions[index];
+      const upgradePackage = body.upgradePackage !== false;
+      updatedSessions[index] = {
+        ...target,
+        driveFolderUrl,
+        driveStatus: 'uploaded',
+        driveError: '',
+        packageType: upgradePackage ? 'print_softfile' : target.packageType,
+        price: upgradePackage ? state.settings.priceWithSoftfile : target.price,
+      };
+      const nextState = { ...state, sessions: updatedSessions };
+      await writeState(nextState);
+      return sendJson(res, 200, buildStateResponse(nextState));
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/custom-frames/')) {
+      const fileName = path.basename(pathname.slice('/api/custom-frames/'.length));
+      const resolved = safeResolveWithin(CUSTOM_FRAMES_DIR, fileName);
+      if (!resolved) return sendError(res, 400, 'Nama file bingkai tidak valid.');
+      return serveFile(res, resolved, 'public, max-age=31536000');
+    }
+
+    if (req.method === 'POST' && pathname === '/api/custom-frames') {
+      const body = await parseJsonBody(req);
+      const name = String(body.name || '').trim().slice(0, 60);
+      if (!name) {
+        return sendError(res, 400, 'Nama bingkai custom wajib diisi.');
+      }
+      const decoded = decodeDataUrl(body.pngDataUrl);
+      if (!decoded || decoded.ext !== 'png') {
+        return sendError(res, 400, 'File bingkai custom wajib berupa gambar PNG transparan.');
+      }
+      const rawSlots = Array.isArray(body.slots) ? body.slots : [];
+      const slots = rawSlots
+        .map((s) => ({
+          x: Math.max(0, Math.round(Number(s.x) || 0)),
+          y: Math.max(0, Math.round(Number(s.y) || 0)),
+          w: Math.max(10, Math.round(Number(s.w) || 0)),
+          h: Math.max(10, Math.round(Number(s.h) || 0)),
+          radius: Math.max(0, Math.round(Number(s.radius) || 0)),
+        }))
+        .filter((s) => s.w >= 10 && s.h >= 10);
+      if (slots.length === 0) {
+        return sendError(res, 400, 'Minimal harus ada 1 kotak slot foto pada bingkai custom.');
+      }
+
+      const category = body.category === 'strip' ? 'strip' : 'single';
+      const width = Math.max(400, Math.round(Number(body.width) || 1200));
+      const height = Math.max(400, Math.round(Number(body.height) || 1800));
+      const orientation = width > height ? 'landscape' : 'portrait';
+      const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const fileName = `${id}.png`;
+      await fsp.writeFile(path.join(CUSTOM_FRAMES_DIR, fileName), decoded.buffer);
+
+      const state = await readState();
+      const nextNum = 10 + state.customFrames.length + 1;
+      const isEvenStrip = category === 'strip' && slots.length >= 2 && slots.length % 2 === 0;
+      const baseSlotCount = isEvenStrip ? slots.length / 2 : slots.length;
+      const layoutBadge =
+        category === 'strip'
+          ? isEvenStrip
+            ? `Custom Strip (${slots.length} Foto / ${baseSlotCount} Duplikat)`
+            : `Custom Strip (${slots.length} Foto)`
+          : `Custom ${orientation === 'landscape' ? 'Landscape' : 'Portrait'}, ${slots.length} Foto`;
+
+      const frame = {
+        id,
+        number: nextNum,
+        shortcutKey: `C${state.customFrames.length + 1}`,
+        name,
+        category,
+        orientation,
+        width,
+        height,
+        slotCount: baseSlotCount,
+        description: String(body.description || 'Bingkai custom unggahan graphic designer (PNG transparan).').slice(0, 140),
+        layoutBadge,
+        palettePreview: ['#172B59', '#B92B27', '#F7F5F0'],
+        isCustom: true,
+        overlayUrl: `/api/custom-frames/${fileName}`,
+        customSlots: slots,
+      };
+
+      const nextState = {
+        ...state,
+        customFrames: [...state.customFrames, frame],
+      };
+      await writeState(nextState);
+      return sendJson(res, 201, { frame, state: buildStateResponse(nextState) });
+    }
+
+    if (req.method === 'DELETE' && pathname.startsWith('/api/custom-frames/')) {
+      const id = decodeURIComponent(pathname.slice('/api/custom-frames/'.length));
+      const state = await readState();
+      const target = state.customFrames.find((f) => f.id === id);
+      if (!target) {
+        return sendError(res, 404, 'Bingkai custom tidak ditemukan.');
+      }
+      if (target.overlayUrl) {
+        const fname = path.basename(target.overlayUrl);
+        const resolved = safeResolveWithin(CUSTOM_FRAMES_DIR, fname);
+        if (resolved) {
+          await fsp.unlink(resolved).catch(() => {});
+        }
+      }
+      const remaining = state.customFrames
+        .filter((f) => f.id !== id)
+        .map((f, idx) => ({
+          ...f,
+          number: 11 + idx,
+          shortcutKey: `C${idx + 1}`,
+        }));
+      const nextState = { ...state, customFrames: remaining };
       await writeState(nextState);
       return sendJson(res, 200, buildStateResponse(nextState));
     }

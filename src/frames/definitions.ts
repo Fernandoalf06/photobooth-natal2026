@@ -143,14 +143,25 @@ export const FRAME_DEFINITIONS: FrameDefinition[] = [
   },
 ];
 
-export function getFrameById(id: string): FrameDefinition {
-  return FRAME_DEFINITIONS.find((f) => f.id === id) || FRAME_DEFINITIONS[0];
+export function getAllFrames(customFrames: FrameDefinition[] = []): FrameDefinition[] {
+  return [...FRAME_DEFINITIONS, ...customFrames];
+}
+
+export function getFrameById(id: string, customFrames: FrameDefinition[] = []): FrameDefinition {
+  return getAllFrames(customFrames).find((f) => f.id === id) || FRAME_DEFINITIONS[0];
 }
 
 export function getEffectiveSlotCount(
   frame: FrameDefinition,
   stripMode: StripSlotMode = 'independent'
 ): number {
+  if (frame.isCustom && frame.customSlots) {
+    const count = frame.customSlots.length;
+    if (frame.category === 'strip' && stripMode === 'duplicate' && count >= 2 && count % 2 === 0) {
+      return count / 2;
+    }
+    return Math.max(1, count);
+  }
   if (frame.category === 'strip' && stripMode === 'independent') {
     return frame.slotCount * 2;
   }

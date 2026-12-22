@@ -2,13 +2,22 @@ import { useState, type FormEvent } from 'react';
 import type { AppState, SessionRecord } from '../types';
 import { adjustQuota, deleteSession, openSystemFolder } from '../utils/api';
 import { build4RPrintHtml, type PrintJob } from '../utils/print';
-import { DownloadIcon, FolderOpenIcon, PrinterIcon, TrashIcon } from './Icons';
+import { DownloadIcon, FolderOpenIcon, PrinterIcon, QrIcon, TrashIcon } from './Icons';
 
 interface HistoryQuotaViewProps {
   appState: AppState;
   onStateUpdated: (next: AppState) => void;
   onNotify: (kind: 'success' | 'error' | 'info', message: string) => void;
   onOpenPrintPreview: (job: PrintJob) => void;
+  onOpenQrModal: (sessionId: string) => void;
+}
+
+function formatRupiah(amount: number): string {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+  }).format(amount || 0);
 }
 
 function formatDateTime(iso: string): string {
@@ -29,9 +38,23 @@ export function HistoryQuotaView({
   onStateUpdated,
   onNotify,
   onOpenPrintPreview,
+  onOpenQrModal,
 }: HistoryQuotaViewProps) {
   const { settings, usedSheets, sessions, adjustments, paths } = appState;
   const remaining = Math.max(0, settings.totalQuota - usedSheets);
+
+  const printOnlySessions = sessions.filter((s) => s.packageType !== 'print_softfile').length;
+  const softfileSessions = sessions.filter((s) => s.packageType === 'print_softfile').length;
+  const totalRevenue = sessions.reduce(
+    (sum, s) =>
+      sum +
+      (typeof s.price === 'number'
+        ? s.price
+        : s.packageType === 'print_softfile'
+        ? settings.priceWithSoftfile
+        : settings.pricePrintOnly),
+    0
+  );
 
   const [deltaInput, setDeltaInput] = useState<string>('-1');
   const [reasonInput, setReasonInput] = useState<string>('');
@@ -251,6 +274,32 @@ export function HistoryQuotaView({
         )}
       </section>
 
+      {/* Revenue Summary (real data only) */}
+      <section className="panel" aria-label="Ringkasan pemasukan sesi">
+        <div className="section-head-row">
+          <div>
+            <h2>Ringkasan Transaksi Acara</h2>
+            <p className="panel-subtitle">
+              Dihitung otomatis dari {sessions.length} sesi tersimpan (Cetak Saja {formatRupiah(settings.pricePrintOnly)}, + Softfile QR {formatRupiah(settings.priceWithSoftfile)}).
+            </p>
+          </div>
+        </div>
+        <div className="quota-summary-row" style={{ marginBottom: 0 }}>
+          <div className="quota-stat">
+            <span className="quota-stat-label">Cetak Saja ({formatRupiah(settings.pricePrintOnly)})</span>
+            <strong className="quota-stat-number">{printOnlySessions} sesi</strong>
+          </div>
+          <div className="quota-stat">
+            <span className="quota-stat-label">Cetak + Softfile QR ({formatRupiah(settings.priceWithSoftfile)})</span>
+            <strong className="quota-stat-number">{softfileSessions} sesi</strong>
+          </div>
+          <div className="quota-stat is-highlight">
+            <span className="quota-stat-label">Total Pemasukan</span>
+            <strong className="quota-stat-number">{formatRupiah(totalRevenue)}</strong>
+          </div>
+        </div>
+      </section>
+
       {/* Saved Sessions History */}
       <section className="panel history-section" aria-label="Riwayat sesi foto tersimpan">
         <div className="section-head-row">
@@ -292,6 +341,22 @@ export function HistoryQuotaView({
                   <p className="session-meta">
                     Cetak: <strong>{session.printCount}x</strong> | Foto asli: {session.rawUrls.length} file
                   </p>
+                  <p className="session-meta">
+                    Paket: <strong>{session.packageType === 'print_softfile' ? 'Cetak + QR Softfile' : 'Cetak Saja'}</strong> ({formatRupiah(session.price || settings.pricePrintOnly)})
+                    {session.packageType === 'print_softfile' && (
+                      <span>
+                        {' '}
+                        | Drive:{' '}
+                        <strong>
+                          {session.driveStatus === 'uploaded'
+                            ? 'Siap Scan'
+                            : session.driveStatus === 'error'
+                            ? 'Gagal Upload'
+                            : 'Menunggu'}
+                        </strong>
+                      </span>
+                    )}
+                  </p>
                   <div className="session-actions">
                     <button
                       type="button"
@@ -301,6 +366,14 @@ export function HistoryQuotaView({
                     >
                       <PrinterIcon />
                       <span>Cetak Ulang</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${session.packageType === 'print_softfile' ? 'btn-accent' : 'btn-secondary'}`}
+                      onClick={() => onOpenQrModal(session.id)}
+                    >
+                      <QrIcon />
+                      <span>{session.packageType === 'print_softfile' ? 'QR' : '+ QR'}</span>
                     </button>
                     <a
                       href={session.framedUrl}

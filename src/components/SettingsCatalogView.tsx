@@ -1,11 +1,38 @@
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
-import type { AppSettings, AppState, LoadedLogos, PhotoSlot } from '../types';
-import { FRAME_DEFINITIONS } from '../frames/definitions';
-import { renderHighResExport } from '../frames/renderer';
-import { openSystemFolder, resetLogo, updateSettings, uploadLogo } from '../utils/api';
+import type {
+  AppSettings,
+  AppState,
+  CustomSlotRect,
+  FrameCategory,
+  LoadedLogos,
+  PhotoSlot,
+} from '../types';
+import { getAllFrames } from '../frames/definitions';
+import { detectTransparentSlots } from '../frames/holeDetector';
+import { loadImage, renderHighResExport } from '../frames/renderer';
+import { generateGoogleAppsScript } from '../utils/appsScriptTemplate';
+import {
+  createCustomFrame,
+  deleteCustomFrame,
+  openSystemFolder,
+  resetLogo,
+  testDriveConnection,
+  updateSettings,
+  uploadLogo,
+} from '../utils/api';
 import { buildCatalogPrintHtml, type PrintJob } from '../utils/print';
 import { FrameCanvas } from './FrameCanvas';
-import { FolderOpenIcon, PrinterIcon, RetakeIcon, SaveDiskIcon } from './Icons';
+import {
+  AlertIcon,
+  CheckIcon,
+  CopyIcon,
+  FolderOpenIcon,
+  ImagePlusIcon,
+  PrinterIcon,
+  RetakeIcon,
+  SaveDiskIcon,
+  TrashIcon,
+} from './Icons';
 
 interface SettingsCatalogViewProps {
   appState: AppState;
@@ -19,7 +46,7 @@ function readBlobAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Gagal membaca file logo.'));
+    reader.onerror = () => reject(new Error('Gagal membaca file.'));
     reader.readAsDataURL(file);
   });
 }
@@ -31,16 +58,32 @@ export function SettingsCatalogView({
   onNotify,
   onOpenPrintPreview,
 }: SettingsCatalogViewProps) {
-  const { settings } = appState;
+  const { settings, customFrames } = appState;
+  const allFrames = useMemo(() => getAllFrames(customFrames), [customFrames]);
 
   const [draft, setDraft] = useState<AppSettings>(() => ({ ...settings }));
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isPrintingCatalog, setIsPrintingCatalog] = useState<boolean>(false);
-  const [previewFrameId, setPreviewFrameId] = useState<string>(FRAME_DEFINITIONS[0].id);
+  const [previewFrameId, setPreviewFrameId] = useState<string>(allFrames[0].id);
+
+  // Google Drive testing state
+  const [isTestingDrive, setIsTestingDrive] = useState<boolean>(false);
+  const [driveTestResult, setDriveTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  // Custom Frame Importer state
+  const [customName, setCustomName] = useState<string>('');
+  const [customCategory, setCustomCategory] = useState<FrameCategory>('single');
+  const [customDescription, setCustomDescription] = useState<string>('');
+  const [customPngDataUrl, setCustomPngDataUrl] = useState<string>('');
+  const [customWidth, setCustomWidth] = useState<number>(1200);
+  const [customHeight, setCustomHeight] = useState<number>(1800);
+  const [customSlots, setCustomSlots] = useState<CustomSlotRect[]>([]);
+  const [customImgObj, setCustomImgObj] = useState<HTMLImageElement | null>(null);
+  const [isSavingCustom, setIsSavingCustom] = useState<boolean>(false);
 
   const previewFrame = useMemo(
-    () => FRAME_DEFINITIONS.find((f) => f.id === previewFrameId) || FRAME_DEFINITIONS[0],
-    [previewFrameId]
+    () => allFrames.find((f) => f.id === previewFrameId) || allFrames[0],
+    [allFrames, previewFrameId]
   );
 
   const emptySlots = useMemo(() => [] as Array<PhotoSlot | null>, []);
@@ -52,7 +95,7 @@ export function SettingsCatalogView({
       const next = await updateSettings(draft);
       onStateUpdated(next);
       setDraft({ ...next.settings });
-      onNotify('success', 'Pengaturan acara dan bingkai berhasil disimpan.');
+      onNotify('success', 'Pengaturan acara, harga paket, dan Google Drive berhasil disimpan.');
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.');
     } finally {
@@ -97,11 +140,160 @@ export function SettingsCatalogView({
     }
   };
 
+  const handleCopyAppsScript = async () => {
+    const code = generateGoogleAppsScript(draft.googleDriveApiSecret, draft.googleDriveFolderId);
+    try {
+      await navigator.clipboard.writeText(code);
+      onNotify('success', 'Kode Google Apps Script (Code.gs) berhasil disalin ke clipboard.');
+    } catch {
+      onNotify('error', 'Gagal menyalin otomatis ke clipboard.');
+    }
+  };
+
+  const handleTestDrive = async () => {
+    setIsTestingDrive(true);
+    setDriveTestResult(null);
+    try {
+      const res = await testDriveConnection({
+        scriptUrl: draft.googleDriveScriptUrl,
+        parentFolderId: draft.googleDriveFolderId,
+        secret: draft.googleDriveApiSecret,
+      });
+      if (res.ok) {
+        const msg = `Terhubung ke Google Drive (folder: ${res.folderName || 'Root'}).`;
+        setDriveTestResult({ ok: true, message: msg });
+        onNotify('success', msg);
+      } else {
+        setDriveTestResult({ ok: false, message: res.error || 'Gagal terhubung.' });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungi Google Drive.';
+      setDriveTestResult({ ok: false, message: msg });
+    } finally {
+      setIsTestingDrive(false);
+    }
+  };
+
+  const handleCustomPngUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.type !== 'image/png' && !file.name.toLowerCase().endsWith('.png')) {
+      onNotify('error', 'Gunakan file berformat PNG transparan.');
+      return;
+    }
+    try {
+      const dataUrl = await readBlobAsDataUrl(file);
+      const img = await loadImage(dataUrl);
+      setCustomPngDataUrl(dataUrl);
+      setCustomImgObj(img);
+      setCustomWidth(img.naturalWidth);
+      setCustomHeight(img.naturalHeight);
+      if (!customName.trim()) {
+        setCustomName(file.name.replace(/\.png$/i, '').replace(/[_-]+/g, ' ').slice(0, 48));
+      }
+      const detected = detectTransparentSlots(img, customCategory);
+      setCustomSlots(detected);
+      if (detected.length > 0) {
+        onNotify('success', `Berhasil mendeteksi ${detected.length} lubang foto transparan secara otomatis.`);
+      } else {
+        onNotify('info', 'Tidak ditemukan lubang transparan otomatis. Anda dapat menambahkan kotak slot secara manual.');
+      }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal membaca file PNG bingkai.');
+    }
+  };
+
+  const handleRedetectSlots = (categoryOverride?: FrameCategory) => {
+    if (!customImgObj) return;
+    const cat = categoryOverride || customCategory;
+    const detected = detectTransparentSlots(customImgObj, cat);
+    setCustomSlots(detected);
+    onNotify('info', `Deteksi ulang selesai: ${detected.length} slot foto ditemukan.`);
+  };
+
+  const handleAddManualSlot = () => {
+    const defaultW = Math.round(customWidth * (customCategory === 'strip' ? 0.4 : 0.8));
+    const defaultH = Math.round(customHeight * (customCategory === 'strip' ? 0.22 : 0.55));
+    setCustomSlots((prev) => [
+      ...prev,
+      {
+        x: Math.round((customWidth - defaultW) / 2),
+        y: Math.round((customHeight - defaultH) / 2),
+        w: defaultW,
+        h: defaultH,
+        radius: 0,
+      },
+    ]);
+  };
+
+  const handleUpdateSlotField = (idx: number, field: keyof CustomSlotRect, value: number) => {
+    setCustomSlots((prev) => {
+      const next = [...prev];
+      next[idx] = { ...next[idx], [field]: Math.max(0, Math.round(value) || 0) };
+      return next;
+    });
+  };
+
+  const handleRemoveSlot = (idx: number) => {
+    setCustomSlots((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleSaveCustomFrame = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!customPngDataUrl) {
+      onNotify('error', 'Unggah file PNG transparan terlebih dahulu.');
+      return;
+    }
+    if (!customName.trim()) {
+      onNotify('error', 'Isi nama bingkai custom.');
+      return;
+    }
+    if (customSlots.length === 0) {
+      onNotify('error', 'Tambahkan minimal 1 kotak slot foto.');
+      return;
+    }
+    setIsSavingCustom(true);
+    try {
+      const res = await createCustomFrame({
+        name: customName.trim(),
+        category: customCategory,
+        orientation: customWidth > customHeight ? 'landscape' : 'portrait',
+        width: customWidth,
+        height: customHeight,
+        slots: customSlots,
+        pngDataUrl: customPngDataUrl,
+        description: customDescription.trim() || undefined,
+      });
+      onStateUpdated(res.state);
+      setCustomName('');
+      setCustomDescription('');
+      setCustomPngDataUrl('');
+      setCustomImgObj(null);
+      setCustomSlots([]);
+      onNotify('success', `Bingkai custom #${res.frame.number} "${res.frame.name}" berhasil ditambahkan ke Studio.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan bingkai custom.');
+    } finally {
+      setIsSavingCustom(false);
+    }
+  };
+
+  const handleDeleteCustomFrame = async (id: string, name: string) => {
+    try {
+      const next = await deleteCustomFrame(id);
+      onStateUpdated(next);
+      onNotify('info', `Bingkai custom "${name}" dihapus.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus bingkai custom.');
+    }
+  };
+
   const handlePrintCatalog = async () => {
     setIsPrintingCatalog(true);
     try {
       const items = await Promise.all(
-        FRAME_DEFINITIONS.map(async (frame) => {
+        allFrames.map(async (frame) => {
           const rendered = await renderHighResExport(frame, [], draft, logos, {
             rotateLandscapeFor4RPortrait: false,
             scale: 0.35,
@@ -112,7 +304,7 @@ export function SettingsCatalogView({
       const html = buildCatalogPrintHtml(items, draft);
       onOpenPrintPreview({
         kind: 'a4',
-        title: 'Pratinjau Katalog 10 Bingkai (A4)',
+        title: `Pratinjau Katalog ${allFrames.length} Bingkai (A4)`,
         subtitle: `${draft.churchName} | "${draft.themeTitle}"`,
         html,
         orientation: 'portrait',
@@ -146,9 +338,9 @@ export function SettingsCatalogView({
         <form className="panel settings-form" onSubmit={(e) => void handleSubmit(e)}>
           <div className="section-head-row">
             <div>
-              <h2>Identitas Acara &amp; Pengaturan Cetak</h2>
+              <h2>Identitas Acara, Harga Paket &amp; Google Drive</h2>
               <p className="panel-subtitle">
-                Perubahan teks otomatis diterapkan ke semua 10 bingkai Natal.
+                Perubahan teks otomatis diterapkan ke semua bingkai bawaan.
               </p>
             </div>
             <button type="submit" className="btn btn-primary" disabled={isSaving}>
@@ -199,9 +391,105 @@ export function SettingsCatalogView({
             </div>
           </div>
 
+          {/* Pricing & Google Drive QR Softfile */}
+          <div className="settings-block">
+            <h3>Paket Harga &amp; QR Softfile (Google Drive)</h3>
+            <div className="form-grid">
+              <div className="field-group">
+                <label htmlFor="set-price-print">Harga Cetak Saja (Rp)</label>
+                <input
+                  id="set-price-print"
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={draft.pricePrintOnly}
+                  onChange={(e) =>
+                    setDraft({ ...draft, pricePrintOnly: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor="set-price-softfile">Harga Cetak + Softfile QR (Rp)</label>
+                <input
+                  id="set-price-softfile"
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={draft.priceWithSoftfile}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      priceWithSoftfile: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                />
+              </div>
+              <div className="field-group is-full">
+                <label htmlFor="set-drive-url">URL Web App Google Apps Script</label>
+                <input
+                  id="set-drive-url"
+                  type="text"
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                  value={draft.googleDriveScriptUrl}
+                  onChange={(e) => setDraft({ ...draft, googleDriveScriptUrl: e.target.value })}
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor="set-drive-folder">ID Folder Induk Google Drive (Opsional)</label>
+                <input
+                  id="set-drive-folder"
+                  type="text"
+                  placeholder="Kosongkan untuk Root Drive"
+                  value={draft.googleDriveFolderId}
+                  onChange={(e) => setDraft({ ...draft, googleDriveFolderId: e.target.value })}
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor="set-drive-secret">Kode Secret Apps Script</label>
+                <input
+                  id="set-drive-secret"
+                  type="text"
+                  value={draft.googleDriveApiSecret}
+                  onChange={(e) => setDraft({ ...draft, googleDriveApiSecret: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="drive-actions-row">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void handleCopyAppsScript()}
+              >
+                <CopyIcon />
+                <span>Salin Script Google Drive (Code.gs)</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={isTestingDrive || !draft.googleDriveScriptUrl}
+                onClick={() => void handleTestDrive()}
+              >
+                <RetakeIcon />
+                <span>{isTestingDrive ? 'Menguji...' : 'Uji Koneksi Drive'}</span>
+              </button>
+            </div>
+
+            <p className="drive-setup-note">
+              Setup 2 menit: klik <strong>Salin Script Google Drive</strong>, buka <code>script.google.com</code>, buat project baru, tempel kode &amp; Save, lalu klik <strong>Deploy &gt; New deployment &gt; Web app</strong> (Execute as: <em>Me</em>, Access: <em>Anyone</em>). Tempel URL Web App yang keluar ke kolom di atas dan klik <strong>Simpan Pengaturan</strong>.
+            </p>
+
+            {driveTestResult && (
+              <div className={`inline-alert ${driveTestResult.ok ? 'is-success' : 'is-error'}`} role="status">
+                {driveTestResult.ok ? <CheckIcon /> : <AlertIcon />}
+                <span>{driveTestResult.message}</span>
+              </div>
+            )}
+          </div>
+
           {/* Logos */}
           <div className="settings-block">
-            <h3>Logo pada Bingkai</h3>
+            <h3>Logo pada Bingkai Bawaan</h3>
             <div className="logo-settings-grid">
               <div className="logo-slot-box">
                 <div className="logo-slot-top">
@@ -367,7 +655,7 @@ export function SettingsCatalogView({
               value={previewFrameId}
               onChange={(e) => setPreviewFrameId(e.target.value)}
             >
-              {FRAME_DEFINITIONS.map((f) => (
+              {allFrames.map((f) => (
                 <option key={f.id} value={f.id}>
                   #{f.number} {f.name}
                 </option>
@@ -387,11 +675,235 @@ export function SettingsCatalogView({
         </aside>
       </div>
 
-      {/* Printable 10-Frame Catalog Section */}
-      <section className="panel catalog-section" aria-label="Katalog 10 bingkai untuk meja tamu">
+      {/* Custom Graphic Designer Frame Importer */}
+      <section className="panel custom-frame-section" aria-label="Impor bingkai custom dari graphic designer">
         <div className="section-head-row">
           <div>
-            <h2>Katalog Fisik 10 Bingkai (#1 s/d #10)</h2>
+            <h2>Impor &amp; Kelola Bingkai Custom (PNG Transparan)</h2>
+            <p className="panel-subtitle">
+              Unggah desain PNG buatan graphic designer (Canva Pro, Photoshop, Figma). Aplikasi otomatis mendeteksi lubang foto transparan.
+            </p>
+          </div>
+        </div>
+
+        <div className="spec-banner">
+          <strong>Spesifikasi Wajib Graphic Designer:</strong>
+          <span>Format <code>.PNG</code> dengan kotak foto dilubangi (transparan 100%).</span>
+          <span>Portrait / Strip: <code>1200 x 1800 px</code> (300 DPI).</span>
+          <span>Landscape: <code>1800 x 1200 px</code> (300 DPI).</span>
+          <span>Margin aman teks/logo: minimal <code>40 px</code> dari tepi kertas dan garis potong <code>x = 600</code>.</span>
+        </div>
+
+        <form className="custom-importer-grid" onSubmit={(e) => void handleSaveCustomFrame(e)}>
+          <div className="custom-importer-form">
+            <div className="form-grid">
+              <div className="field-group">
+                <label htmlFor="cf-name">Nama Bingkai</label>
+                <input
+                  id="cf-name"
+                  type="text"
+                  placeholder="Contoh: Natal Emas Desainer A"
+                  value={customName}
+                  onChange={(e) => setCustomName(e.target.value)}
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor="cf-category">Jenis Layout</label>
+                <select
+                  id="cf-category"
+                  value={customCategory}
+                  onChange={(e) => {
+                    const nextCat = e.target.value as FrameCategory;
+                    setCustomCategory(nextCat);
+                    if (customImgObj) {
+                      handleRedetectSlots(nextCat);
+                    }
+                  }}
+                >
+                  <option value="single">1 Foto Besar / Kolase Utuh</option>
+                  <option value="strip">Strip Potong Tengah (2 Strip)</option>
+                </select>
+              </div>
+              <div className="field-group is-full">
+                <label htmlFor="cf-desc">Deskripsi Singkat (Opsional)</label>
+                <input
+                  id="cf-desc"
+                  type="text"
+                  placeholder="Contoh: Desain khusus Komisi Pemuda"
+                  value={customDescription}
+                  onChange={(e) => setCustomDescription(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="custom-upload-row">
+              <label className="btn btn-primary">
+                <ImagePlusIcon />
+                <span>{customPngDataUrl ? 'Ganti File PNG' : 'Pilih File PNG Transparan'}</span>
+                <input
+                  type="file"
+                  accept="image/png"
+                  className="sr-only"
+                  onChange={(e) => void handleCustomPngUpload(e)}
+                />
+              </label>
+              {customPngDataUrl && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => handleRedetectSlots()}
+                  >
+                    <RetakeIcon />
+                    <span>Deteksi Ulang Lubang</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleAddManualSlot}
+                  >
+                    <span>+ Tambah Slot</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            {customSlots.length > 0 && (
+              <div className="custom-slots-editor">
+                <h3>Kotak Slot Foto ({customSlots.length})</h3>
+                <div className="custom-slots-list">
+                  {customSlots.map((slot, idx) => (
+                    <div key={idx} className="custom-slot-row">
+                      <span className="frame-num">#{idx + 1}</span>
+                      <label>
+                        X
+                        <input
+                          type="number"
+                          value={slot.x}
+                          onChange={(e) => handleUpdateSlotField(idx, 'x', Number(e.target.value))}
+                        />
+                      </label>
+                      <label>
+                        Y
+                        <input
+                          type="number"
+                          value={slot.y}
+                          onChange={(e) => handleUpdateSlotField(idx, 'y', Number(e.target.value))}
+                        />
+                      </label>
+                      <label>
+                        L
+                        <input
+                          type="number"
+                          value={slot.w}
+                          onChange={(e) => handleUpdateSlotField(idx, 'w', Number(e.target.value))}
+                        />
+                      </label>
+                      <label>
+                        T
+                        <input
+                          type="number"
+                          value={slot.h}
+                          onChange={(e) => handleUpdateSlotField(idx, 'h', Number(e.target.value))}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleRemoveSlot(idx)}
+                        aria-label={`Hapus slot ${idx + 1}`}
+                      >
+                        <TrashIcon />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="btn btn-accent btn-lg"
+              disabled={isSavingCustom || !customPngDataUrl || customSlots.length === 0}
+            >
+              <SaveDiskIcon />
+              <span>{isSavingCustom ? 'Menyimpan Bingkai...' : 'Simpan Bingkai Custom ke Studio'}</span>
+            </button>
+          </div>
+
+          <div className="custom-importer-preview">
+            {customPngDataUrl ? (
+              <div
+                className="custom-preview-stage"
+                style={{ aspectRatio: `${customWidth} / ${customHeight}` }}
+              >
+                <img
+                  src={customPngDataUrl}
+                  alt="Pratinjau overlay bingkai custom"
+                  className="custom-preview-img"
+                />
+                {customSlots.map((slot, idx) => (
+                  <div
+                    key={idx}
+                    className="custom-slot-overlay"
+                    style={{
+                      left: `${(slot.x / customWidth) * 100}%`,
+                      top: `${(slot.y / customHeight) * 100}%`,
+                      width: `${(slot.w / customWidth) * 100}%`,
+                      height: `${(slot.h / customHeight) * 100}%`,
+                    }}
+                  >
+                    <span>Slot {idx + 1}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="empty-state-box">
+                <ImagePlusIcon width={28} height={28} />
+                <h3>Belum Ada File PNG Dipilih</h3>
+                <p>
+                  Unggah file PNG transparan buatan designer Anda untuk melihat pratinjau dan hasil deteksi lubang foto di sini.
+                </p>
+              </div>
+            )}
+          </div>
+        </form>
+
+        {customFrames.length > 0 && (
+          <div className="custom-installed-block">
+            <h3>Bingkai Custom Terpasang ({customFrames.length})</h3>
+            <div className="custom-installed-grid">
+              {customFrames.map((cf) => (
+                <div key={cf.id} className="custom-installed-card">
+                  <div className="custom-installed-thumb">
+                    {cf.overlayUrl && (
+                      <img src={cf.overlayUrl} alt={cf.name} width={90} height={110} />
+                    )}
+                  </div>
+                  <div className="custom-installed-meta">
+                    <strong>#{cf.number} {cf.name}</strong>
+                    <span>{cf.layoutBadge}</span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void handleDeleteCustomFrame(cf.id, cf.name)}
+                    >
+                      <TrashIcon />
+                      <span>Hapus</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Printable Catalog Section */}
+      <section className="panel catalog-section" aria-label="Katalog bingkai untuk meja tamu">
+        <div className="section-head-row">
+          <div>
+            <h2>Katalog Fisik {allFrames.length} Bingkai (#1 s/d #{allFrames.length})</h2>
             <p className="panel-subtitle">
               Cetak lembar katalog ini dalam ukuran A4 dan letakkan di meja pendaftaran agar jemaat mudah menunjuk nomor bingkai pilihan mereka.
             </p>
@@ -408,7 +920,7 @@ export function SettingsCatalogView({
         </div>
 
         <div className="catalog-grid">
-          {FRAME_DEFINITIONS.map((frame) => (
+          {allFrames.map((frame) => (
             <div key={frame.id} className="catalog-item">
               <div className="catalog-item-head">
                 <span className="frame-num">#{frame.number}</span>

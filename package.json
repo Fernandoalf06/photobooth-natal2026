@@ -18,10 +18,12 @@
     "@fontsource/fraunces": "^5.2.5",
     "@fontsource/playfair-display": "^5.2.5",
     "@fontsource/plus-jakarta-sans": "^5.2.5",
+    "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",

@@ -23,7 +23,14 @@ Aplikasi desktop dan web offline untuk operasional photobooth acara Natal **GKOI
   - Penghitung sisa kertas (default `100` lembar), koreksi kertas macet/batal cetak, riwayat sesi untuk cetak ulang/unduh, dan auto-save foto hasil (`output/framed/`) maupun foto asli (`output/raw/`).
 - **Identitas & Katalog Dinamis**:
   - Nama gereja, tema Natal, ayat Alkitab, tanggal acara, serta logo gereja & panitia dapat diedit langsung dari tab **Pengaturan & Katalog**.
-  - Dilengkapi fitur **Cetak Lembar Katalog (A4)** bernomor `#1` s/d `#10` untuk diletakkan di meja pendaftaran tamu.
+  - Dilengkapi fitur **Cetak Lembar Katalog (A4)** bernomor `#1` s/d `#10` (termasuk bingkai custom) untuk diletakkan di meja pendaftaran tamu.
+- **QR Code Download Softfile via Google Drive (Paket Rp15.000 vs Rp20.000)**:
+  - Pilihan paket langsung di Studio: **Cetak Saja (`Rp15.000`)** atau **Cetak + Softfile QR (`Rp20.000`)** (harga dapat diubah di Pengaturan).
+  - Terintegrasi dengan **Google Apps Script Web App (`Code.gs`)** sekali pasang (tombol **Salin Script** & **Uji Koneksi Drive** tersedia di Pengaturan), membuat folder shareable unik per sesi berisi hasil 300 DPI + seluruh foto asli, dan menampilkan QR Code siap scan di HP customer.
+  - Dilengkapi tombol **Upgrade QR** & **Ringkasan Transaksi Acara** di tab **Riwayat & Kuota**, serta input link Google Drive manual sebagai cadangan.
+- **Impor Bingkai Custom PNG Transparan (Buatan Graphic Designer)**:
+  - Graphic designer cukup mengekspor desain **PNG transparan** (`1200x1800 px` Portrait/Strip atau `1800x1200 px` Landscape @ 300 DPI, lubang foto dilubangi transparan 100%, margin aman minimal `40 px`).
+  - Aplikasi otomatis mendeteksi lubang foto transparan, mendukung koreksi koordinat manual, langsung tampil di galeri Studio, mendukung Pan & Zoom, dan ikut tercetak di lembar Katalog A4 tanpa perlu build ulang `.exe`.
 
 ## Stack Teknologi
 

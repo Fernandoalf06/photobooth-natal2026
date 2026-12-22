@@ -1,4 +1,15 @@
-import type { AppSettings, AppState, SessionRecord, WatchFile, WatchStatus } from '../types';
+import type {
+  AppSettings,
+  AppState,
+  CustomSlotRect,
+  FrameCategory,
+  FrameDefinition,
+  FrameOrientation,
+  SessionPackageType,
+  SessionRecord,
+  WatchFile,
+  WatchStatus,
+} from '../types';
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -44,10 +55,11 @@ export function saveSession(payload: {
   frameId: string;
   frameNumber: number;
   frameName: string;
-  frameCategory: 'single' | 'strip';
+  frameCategory: FrameCategory;
   sourceMode: string;
   countAsPrint: boolean;
   sheetsUsed?: number;
+  packageType?: SessionPackageType;
 }): Promise<{ session: SessionRecord; state: AppState }> {
   return requestJson<{ session: SessionRecord; state: AppState }>('/api/sessions/save', {
     method: 'POST',
@@ -89,6 +101,71 @@ export function adjustQuota(delta: number, reason: string): Promise<AppState> {
     body: JSON.stringify({ delta, reason }),
   });
 }
+
+// --- Google Drive QR Softfile ---
+
+export function testDriveConnection(override?: {
+  scriptUrl?: string;
+  parentFolderId?: string;
+  secret?: string;
+}): Promise<{ ok: boolean; folderName?: string; folderId?: string; error?: string }> {
+  return requestJson('/api/drive/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(override || {}),
+  });
+}
+
+export function uploadSessionToDrive(
+  sessionId: string
+): Promise<{ session: SessionRecord; state: AppState }> {
+  return requestJson<{ session: SessionRecord; state: AppState }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/drive-upload`,
+    { method: 'POST' }
+  );
+}
+
+export function setSessionManualDriveLink(
+  sessionId: string,
+  driveFolderUrl: string,
+  upgradePackage = true
+): Promise<AppState> {
+  return requestJson<AppState>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/drive-link`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ driveFolderUrl, upgradePackage }),
+    }
+  );
+}
+
+// --- Custom Graphic Designer Frames ---
+
+export function createCustomFrame(payload: {
+  name: string;
+  category: FrameCategory;
+  orientation: FrameOrientation;
+  width: number;
+  height: number;
+  slots: CustomSlotRect[];
+  pngDataUrl: string;
+  description?: string;
+}): Promise<{ frame: FrameDefinition; state: AppState }> {
+  return requestJson<{ frame: FrameDefinition; state: AppState }>('/api/custom-frames', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteCustomFrame(frameId: string): Promise<AppState> {
+  return requestJson<AppState>(`/api/custom-frames/${encodeURIComponent(frameId)}`, {
+    method: 'DELETE',
+  });
+}
+
+// --- Watch Folder & System ---
 
 export function fetchWatchStatus(): Promise<WatchStatus> {
   return requestJson<WatchStatus>('/api/watch/status');

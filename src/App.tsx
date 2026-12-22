@@ -8,6 +8,7 @@ import { StudioView } from './components/StudioView';
 import { HistoryQuotaView } from './components/HistoryQuotaView';
 import { SettingsCatalogView } from './components/SettingsCatalogView';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
+import { QrSoftfileModal } from './components/QrSoftfileModal';
 import { AlertIcon, CheckIcon, RetakeIcon } from './components/Icons';
 
 interface ToastState {
@@ -23,6 +24,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const [logos, setLogos] = useState<LoadedLogos>({ churchImg: null, committeeImg: null });
   const [activePrintJob, setActivePrintJob] = useState<PrintJob | null>(null);
+  const [activeQrSessionId, setActiveQrSessionId] = useState<string>('');
 
   const loadInitialState = useCallback(async () => {
     setLoading(true);
@@ -118,6 +120,10 @@ export default function App() {
     );
   }
 
+  const activeQrSession = activeQrSessionId
+    ? appState.sessions.find((s) => s.id === activeQrSessionId) || null
+    : null;
+
   return (
     <div className="app-shell">
       <TopBar
@@ -136,6 +142,7 @@ export default function App() {
             onStateUpdated={setAppState}
             onNotify={notify}
             onOpenPrintPreview={setActivePrintJob}
+            onOpenQrModal={setActiveQrSessionId}
           />
         )}
         {activeTab === 'history' && (
@@ -144,6 +151,7 @@ export default function App() {
             onStateUpdated={setAppState}
             onNotify={notify}
             onOpenPrintPreview={setActivePrintJob}
+            onOpenQrModal={setActiveQrSessionId}
           />
         )}
         {activeTab === 'settings' && (
@@ -169,11 +177,25 @@ export default function App() {
               const updated = await recordReprint(job.sessionId, copies);
               setAppState(updated);
               notify('success', `${job.title} dikirim ke printer (${copies} lembar).`);
+              const matchedSession = updated.sessions.find((s) => s.id === job.sessionId);
+              if (matchedSession && matchedSession.packageType === 'print_softfile') {
+                setActiveQrSessionId(matchedSession.id);
+              }
             } else {
               notify('success', `${job.title} dikirim ke printer (${copies} lembar).`);
             }
             setActivePrintJob(null);
           }}
+        />
+      )}
+
+      {activeQrSession && (
+        <QrSoftfileModal
+          session={activeQrSession}
+          settings={appState.settings}
+          onClose={() => setActiveQrSessionId('')}
+          onStateUpdated={setAppState}
+          onNotify={notify}
         />
       )}
 

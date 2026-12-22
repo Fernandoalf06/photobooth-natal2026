@@ -12,6 +12,7 @@ import {
   DEFAULT_PHOTO_TRANSFORM,
   getFrameSlotRects,
   loadImage,
+  preloadOverlayImage,
   renderFrameToCanvas,
 } from '../frames/renderer';
 
@@ -125,6 +126,10 @@ export function FrameCanvas({
       }
 
       if (cancelled) return;
+      const overlayImg = frame.isCustom && frame.overlayUrl
+        ? await preloadOverlayImage(frame.overlayUrl)
+        : null;
+      if (cancelled) return;
       const transforms = Array.from({ length: totalSlots }, (_, idx) => slots[idx]?.transform);
       renderFrameToCanvas(
         canvas,
@@ -135,7 +140,8 @@ export function FrameCanvas({
         scale,
         stripMode,
         transforms,
-        highlightSlotIndex
+        highlightSlotIndex,
+        overlayImg
       );
 
       if (typeof document !== 'undefined' && document.fonts?.ready) {
@@ -150,7 +156,8 @@ export function FrameCanvas({
             scale,
             stripMode,
             transforms,
-            highlightSlotIndex
+            highlightSlotIndex,
+            overlayImg
           );
         }
       }

@@ -30,6 +30,23 @@ export function getFrameSlotRects(
   frame: FrameDefinition,
   stripMode: StripSlotMode = 'independent'
 ): SlotRect[] {
+  if (frame.isCustom && frame.customSlots && frame.customSlots.length > 0) {
+    const count = frame.customSlots.length;
+    const isDupStrip =
+      frame.category === 'strip' &&
+      stripMode === 'duplicate' &&
+      count >= 2 &&
+      count % 2 === 0;
+    const half = count / 2;
+    return frame.customSlots.map((rect, idx) => ({
+      slotIndex: isDupStrip && idx >= half ? idx - half : idx,
+      x: rect.x,
+      y: rect.y,
+      w: rect.w,
+      h: rect.h,
+    }));
+  }
+
   switch (frame.id) {
     case 'classic-red-gold':
       return [{ slotIndex: 0, x: 72, y: 64, w: 1656, h: 944 }];
@@ -98,6 +115,23 @@ export function loadImage(url: string): Promise<HTMLImageElement> {
     img.onerror = () => reject(new Error(`Gagal memuat gambar: ${url}`));
     img.src = url;
   });
+}
+
+const overlayCache = new Map<string, HTMLImageElement>();
+
+export async function preloadOverlayImage(url: string): Promise<HTMLImageElement | null> {
+  if (!url) return null;
+  const cached = overlayCache.get(url);
+  if (cached && cached.complete && cached.naturalWidth > 0) {
+    return cached;
+  }
+  try {
+    const img = await loadImage(url);
+    overlayCache.set(url, img);
+    return img;
+  } catch {
+    return null;
+  }
 }
 
 function drawRoundedRectPath(
@@ -1309,6 +1343,90 @@ function renderCandyCaneStrip(
 
 // --- Main Render Dispatcher ---
 
+function renderCustomOverlayFrame(
+  ctx: CanvasRenderingContext2D,
+  frame: FrameDefinition,
+  photos: Array<HTMLImageElement | null>,
+  settings: AppSettings,
+  stripMode: StripSlotMode,
+  overlayImg: HTMLImageElement | null
+): void {
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, frame.width, frame.height);
+
+  const customSlots = frame.customSlots || [];
+  const count = customSlots.length;
+  const isDupStrip =
+    frame.category === 'strip' &&
+    stripMode === 'duplicate' &&
+    count >= 2 &&
+    count % 2 === 0;
+  const half = count / 2;
+
+  // Draw photos underneath the transparent PNG overlay (suppress highlight until AFTER overlay is drawn)
+  const savedHighlight = activeHighlightSlot;
+  activeHighlightSlot = undefined;
+  try {
+    for (let i = 0; i < count; i += 1) {
+      const slot = customSlots[i];
+      const photoIdx = isDupStrip && i >= half ? i - half : i;
+      drawPhotoSlot(ctx, photos[photoIdx] || null, slot.x, slot.y, slot.w, slot.h, photoIdx, {
+        radius: slot.radius || 0,
+      });
+    }
+  } finally {
+    activeHighlightSlot = savedHighlight;
+  }
+
+  // Draw graphic designer's transparent PNG frame overlay ON TOP
+  if (overlayImg && overlayImg.naturalWidth > 0) {
+    ctx.drawImage(overlayImg, 0, 0, frame.width, frame.height);
+  }
+
+  // Optional center cut guide for 2-strip custom frames
+  if (frame.category === 'strip' && settings.showCutGuide) {
+    const midX = frame.width / 2;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(130, 130, 130, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([14, 12]);
+    ctx.beginPath();
+    ctx.moveTo(midX, 0);
+    ctx.lineTo(midX, frame.height);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#333333';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(midX, 0);
+    ctx.lineTo(midX, 24);
+    ctx.moveTo(midX, frame.height - 24);
+    ctx.lineTo(midX, frame.height);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Draw active interactive focus ring on top of overlay during live editing
+  if (activeHighlightSlot !== undefined) {
+    for (let i = 0; i < count; i += 1) {
+      const slot = customSlots[i];
+      const photoIdx = isDupStrip && i >= half ? i - half : i;
+      if (photoIdx !== activeHighlightSlot) continue;
+      ctx.save();
+      drawRoundedRectPath(ctx, slot.x + 4, slot.y + 4, Math.max(4, slot.w - 8), Math.max(4, slot.h - 8), Math.max(0, (slot.radius || 0) - 2));
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.strokeStyle = '#B92B27';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([16, 10]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+}
+
 export function renderFrameToCanvas(
   canvas: HTMLCanvasElement,
   frame: FrameDefinition,
@@ -1318,7 +1436,8 @@ export function renderFrameToCanvas(
   scale = 1,
   stripMode: StripSlotMode = 'independent',
   transforms: Array<PhotoTransform | undefined> = [],
-  highlightSlotIndex?: number
+  highlightSlotIndex?: number,
+  overlayImg?: HTMLImageElement | null
 ): void {
   const targetW = Math.max(1, Math.round(frame.width * scale));
   const targetH = Math.max(1, Math.round(frame.height * scale));
@@ -1340,6 +1459,12 @@ export function renderFrameToCanvas(
   ctx.clearRect(0, 0, frame.width, frame.height);
 
   try {
+    if (frame.isCustom && frame.overlayUrl) {
+      const resolvedOverlay = overlayImg !== undefined ? overlayImg : (overlayCache.get(frame.overlayUrl) || null);
+      renderCustomOverlayFrame(ctx, frame, photoImages, settings, stripMode, resolvedOverlay);
+      return;
+    }
+
     switch (frame.id) {
       case 'classic-red-gold':
         renderClassicRedGold(ctx, photoImages, settings, logos);
@@ -1411,9 +1536,23 @@ export async function renderHighResExport(
     })
   );
   const transforms = Array.from({ length: totalSlots }, (_, idx) => slots[idx]?.transform);
+  const overlayImg = frame.isCustom && frame.overlayUrl
+    ? await preloadOverlayImage(frame.overlayUrl)
+    : null;
 
   const canvas = document.createElement('canvas');
-  renderFrameToCanvas(canvas, frame, loadedPhotos, settings, logos, scale, stripMode, transforms, undefined);
+  renderFrameToCanvas(
+    canvas,
+    frame,
+    loadedPhotos,
+    settings,
+    logos,
+    scale,
+    stripMode,
+    transforms,
+    undefined,
+    overlayImg
+  );
   const savedDataUrl = canvas.toDataURL('image/png');
 
   if (frame.orientation === 'landscape' && options.rotateLandscapeFor4RPortrait) {
