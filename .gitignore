@@ -1,0 +1,16 @@
+# Dependencies & builds
+node_modules/
+dist/
+release/
+
+# Local runtime data & guest photos (never commit personal/event photos)
+data/
+output/
+watch-folder/
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
